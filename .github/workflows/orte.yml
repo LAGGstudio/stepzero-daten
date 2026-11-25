@@ -7,7 +7,7 @@ on:
     # 03:00).
     - cron: '23 3 * * 1'
     # dienstags 03:23 UTC, 24 Stunden später (seit Runde 52): arbeitet nur,
-    # wenn ein veröffentlichter Stand älter als 7 Tage ist (Job vorab).
+    # wenn seit dem letzten Montag kein Lauf grün war (seit Runde 58b; Job vorab).
     - cron: '23 3 * * 2'
   workflow_dispatch:
     inputs:
@@ -39,13 +39,13 @@ jobs:
       noetig: ${{ steps.pruefen.outputs.noetig }}
     steps:
       - uses: actions/checkout@v7
-      - name: Stand der veröffentlichten Dateien
+      - name: Seit Montag schon grün? (stand.json)
         id: pruefen
         env:
           PLAN: ${{ github.event.schedule }}
         run: |
           if [ "$PLAN" = '23 3 * * 2' ]; then
-            python3 tools/nachholen.py "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}" >> "$GITHUB_OUTPUT"
+            python3 tools/nachholen.py stand.json >> "$GITHUB_OUTPUT"
           else
             echo "noetig=true" >> "$GITHUB_OUTPUT"
           fi

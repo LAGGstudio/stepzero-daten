@@ -302,12 +302,14 @@ letzten. Seit dem 20.11.2026 deshalb:
   Land auch `overpass (…)`).
 
 - **Zweiter Lauf dienstags** (seit Runde 52): 24 Stunden nach dem Montagslauf,
-  03:23 UTC. Der Job `vorab` liest das Feld `stand` der veröffentlichten
-  Dateien (`tools/nachholen.py`); ist keiner älter als 7 Tage, werden alle
-  weiteren Jobs übersprungen und der Lauf ist grün, ohne Abruf. Ist einer
-  älter oder nicht lesbar (etwa weil der Montagslauf scheiterte), arbeitet
-  der Lauf wie montags. Montags und von Hand arbeitet `vorab` nicht, dort gilt
-  immer `noetig=true`.
+  03:23 UTC. Der Job `vorab` liest seit Runde 58b (25.11.2026) `lauf` aus
+  `stand.json` (`tools/nachholen.py`): War seit dem letzten Montag (00:00 UTC)
+  ein Lauf grün, werden alle weiteren Jobs übersprungen und der Lauf ist grün,
+  ohne Abruf; sonst (oder ist `stand.json` nicht lesbar) arbeitet er wie
+  montags. Montags und von Hand arbeitet `vorab` nicht, dort gilt immer
+  `noetig=true`. Bis Runde 58b arbeitete er nur, wenn ein veröffentlichter
+  Stand älter als 7 Tage war: Am 24.11.2026 lief er darum nicht, obwohl der
+  Montag gescheitert war (grün zuletzt am 20.11. mit Stand 19.11., 5 Tage).
 
 Ein zweiter Server für Auszüge wäre der nähere Rückfall gewesen;
 `download.openstreetmap.fr` schließt das selbst aus (`robots.txt`: „Disallow:

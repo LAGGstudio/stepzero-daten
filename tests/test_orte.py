@@ -1099,9 +1099,11 @@ class Kennung(unittest.TestCase):
 
 
 class Nachholen(unittest.TestCase):
-    """Runde 52, Block D: der zweite geplante Lauf dienstags arbeitet nur,
-    wenn ein veröffentlichter Stand älter als 7 Tage ist."""
-    HEUTE = datetime.date(2026, 11, 24)  # ein Dienstag
+    """Der zweite geplante Lauf dienstags (Runde 52, Block D). Seit Runde 58b
+    arbeitet er, wenn seit dem letzten planmäßigen Montag kein Lauf grün war
+    (`lauf` in stand.json); bis dahin, wenn ein veröffentlichter Stand älter als
+    7 Tage war, und das verpasste den 24.11.2026."""
+    DIENSTAG = datetime.date(2026, 11, 24)
 
     def setUp(self):
         import nachholen
@@ -1112,50 +1114,47 @@ class Nachholen(unittest.TestCase):
     def tearDown(self):
         sys.stderr = self.stderr
 
-    def tage(self, **alter):
-        return {land: (None if a is None else self.HEUTE - datetime.timedelta(days=a)) for land, a in alter.items()}
+    def stand(self, inhalt):
+        pfad = os.path.join(tempfile.mkdtemp(), 'stand.json')
+        if inhalt is not None:
+            with open(pfad, 'w', encoding='utf-8') as f:
+                f.write(inhalt if isinstance(inhalt, str) else json.dumps(inhalt))
+        return pfad
 
-    def test_frisch_endet_ohne_abruf(self):
-        self.assertEqual(self.nachholen.MAX_ALTER_TAGE, 7)
-        for alter in ((1, 1, 1), (7, 7, 7), (0, 3, 7)):
-            self.assertFalse(self.nachholen.noetig(self.tage(de=alter[0], at=alter[1], ch=alter[2]), self.HEUTE),
-                             alter)
+    def test_fall_vom_24_11(self):
+        """Grün am 19.11., Montag 23.11. rot (kein neues stand.json), Dienstag
+        24.11.: läuft. Mit der alten 7-Tage-Regel lief er nicht (5 Tage)."""
+        lauf = self.nachholen.lauf_lesen(self.stand({'lauf': '2026-11-19'}))
+        self.assertEqual(lauf, datetime.date(2026, 11, 19))
+        self.assertEqual(self.nachholen.letzter_montag(self.DIENSTAG), datetime.date(2026, 11, 23))
+        self.assertTrue(self.nachholen.noetig(lauf, self.DIENSTAG))
+        self.assertLess((self.DIENSTAG - lauf).days, 7, 'die alte Regel hätte nicht gearbeitet')
 
-    def test_ein_alter_oder_unbekannter_stand_arbeitet(self):
-        for je_land in (self.tage(de=8, at=1, ch=1), self.tage(de=1, at=1, ch=12),
-                        self.tage(de=15, at=15, ch=15), self.tage(de=1, at=None, ch=1)):
-            self.assertTrue(self.nachholen.noetig(je_land, self.HEUTE), je_land)
+    def test_montag_gruen_dienstag_ohne_abruf(self):
+        for lauf in ('2026-11-23', '2026-11-24'):
+            self.assertFalse(self.nachholen.noetig(self.nachholen.lauf_lesen(self.stand({'lauf': lauf})),
+                                                   self.DIENSTAG), lauf)
+        # Ein grüner Handstart am Sonntag zählt nicht für die Woche ab Montag.
+        self.assertTrue(self.nachholen.noetig(datetime.date(2026, 11, 22), self.DIENSTAG))
 
-    def test_staende_aus_den_dateien(self):
-        antworten = {'de': {'stand': '2026-11-23'}, 'at': None, 'ch': {'stand': 'gestern'}}
-
-        def laden(basis, land):
-            self.assertEqual(basis, 'https://beispiel')
-            return antworten[land]
-        self.assertEqual(self.nachholen.staende('https://beispiel', laden),
-                         {'de': datetime.date(2026, 11, 23), 'at': None, 'ch': None})
-
-        def kaputt(basis, land):
-            raise OSError('Network is unreachable')
-        self.assertEqual(self.nachholen.staende('https://beispiel', kaputt), {'de': None, 'at': None, 'ch': None})
+    def test_unlesbar_arbeitet(self):
+        for inhalt in (None, 'kein json', {'lauf': 'gestern'}, {'stand': {}}, '[1]'):
+            self.assertTrue(self.nachholen.noetig(self.nachholen.lauf_lesen(self.stand(inhalt)), self.DIENSTAG),
+                            inhalt)
         self.assertIn('nicht lesbar', sys.stderr.getvalue())
 
-    def vorab(self, plan, alter):
-        """Führt den Schritt „Stand der veröffentlichten Dateien“ aus orte.yml
-        mit bash aus, gegen einen Ordner mit Dateien des gegebenen Alters."""
+    def vorab(self, plan, lauf):
+        """Führt den Schritt „Seit Montag schon grün?“ aus orte.yml mit bash aus,
+        gegen eine stand.json mit dem gegebenen Laufdatum."""
         import re, subprocess
         with open(os.path.join(os.path.dirname(__file__), '..', '.github', 'workflows', 'orte.yml'),
                   encoding='utf-8') as d:
             text = d.read()
         block = text.split('        id: pruefen\n', 1)[1].split('        run: |\n', 1)[1].split('\n\n', 1)[0]
         skript = '\n'.join(z[10:] for z in block.splitlines())
-        ordner = tempfile.mkdtemp()
-        heute = datetime.datetime.now(datetime.timezone.utc).date()
-        for land in orte.LAENDER:
-            with open(os.path.join(ordner, land + '.json'), 'w', encoding='utf-8') as f:
-                json.dump({'stand': (heute - datetime.timedelta(days=alter)).isoformat()}, f)
-        # Die Ausdrücke von GitHub: die Adresse der Seite wird hier der Ordner.
-        skript = re.sub(r'"https://\$\{\{[^"]*\}\}"', '"%s"' % ordner, skript)
+        pfad = self.stand({'lauf': lauf.isoformat()})
+        self.assertIn(' stand.json ', skript)
+        skript = skript.replace(' stand.json ', ' "%s" ' % pfad)
         self.assertNotIn('${{', skript)
         ausgabe = os.path.join(tempfile.mkdtemp(), 'github_output')
         open(ausgabe, 'w').close()
@@ -1166,15 +1165,18 @@ class Nachholen(unittest.TestCase):
         with open(ausgabe, encoding='utf-8') as f:
             return f.read().strip()
 
-    def test_dienstag_mit_frischem_stand_ohne_abruf(self):
-        self.assertEqual(self.vorab('23 3 * * 2', 2), 'noetig=false')
+    def test_dienstag_seit_montag_gruen_ohne_abruf(self):
+        heute = datetime.datetime.now(datetime.timezone.utc).date()
+        self.assertEqual(self.vorab('23 3 * * 2', heute), 'noetig=false')
 
-    def test_dienstag_mit_altem_stand_arbeitet(self):
-        self.assertEqual(self.vorab('23 3 * * 2', 9), 'noetig=true')
+    def test_dienstag_ohne_gruenen_lauf_seit_montag_arbeitet(self):
+        heute = datetime.datetime.now(datetime.timezone.utc).date()
+        self.assertEqual(self.vorab('23 3 * * 2', heute - datetime.timedelta(days=9)), 'noetig=true')
 
     def test_montag_und_von_hand_arbeiten_immer(self):
-        self.assertEqual(self.vorab('23 3 * * 1', 2), 'noetig=true')
-        self.assertEqual(self.vorab('', 2), 'noetig=true', 'workflow_dispatch hat keinen Plan')
+        heute = datetime.datetime.now(datetime.timezone.utc).date()
+        self.assertEqual(self.vorab('23 3 * * 1', heute), 'noetig=true')
+        self.assertEqual(self.vorab('', heute), 'noetig=true', 'workflow_dispatch hat keinen Plan')
 
 
 class Stand(unittest.TestCase):
