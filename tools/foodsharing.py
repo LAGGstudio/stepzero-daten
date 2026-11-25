@@ -13,7 +13,9 @@ Antwort (am 25.11.2026 einmal gelesen, 1518 Einträge, 46 585 Byte): eine Liste 
 werden nur id, Lage und Name (FELDER); alles andere, was die Antwort heute oder später
 mitbringt, fällt weg, damit nie ein personenbezogenes Feld in eine Datei gerät.
 
-Nur Punkte in DE und AT (tools/grenzen.py), Art „fairteiler“ (Kategorie „Teilen“ in der App).
+Nur Punkte in DE und AT (tools/grenzen.py), Art „fairteiler“ (Kategorie „Teilen“ in der App);
+ein Punkt in den Umrissen von DE und AT (Saum an der Grenze) kommt seit Runde 58b in beide
+Dateien, einer in DE und CH nur nach DE.
 Liegt ein OSM-Fairteiler (amenity=food_sharing) unter 50 m von einem Fairteiler von
 foodsharing, gilt der von foodsharing. Fehlt ein Name: „Fairteiler (foodsharing)“. Jeder
 Fairteiler hat bei foodsharing eine eigene Seite, https://foodsharing.de/fairteiler/<id> (am
@@ -95,7 +97,7 @@ def eintraege(roh):
     """Rohe Liste → ({land: [Eintrag, …]} für DE und AT, Zahlen fürs Protokoll). Liest je
     Objekt nur FELDER; ungültige Objekte übergeht es (gezählt)."""
     je_land = {land: [] for land in LAENDER}
-    zahlen = {'roh': len(roh), 'ungueltig': 0, 'ohne_name': 0, 'ausserhalb': 0, 'ch': 0}
+    zahlen = {'roh': len(roh), 'ungueltig': 0, 'ohne_name': 0, 'ausserhalb': 0, 'ch': 0, 'beide': 0}
     gesehen = set()
     for obj in roh:
         if not isinstance(obj, dict):
@@ -107,19 +109,20 @@ def eintraege(roh):
             zahlen['ungueltig'] += 1
             continue
         gesehen.add(fid)
-        land = grenzen.land_von(lat, lon)
-        if land == 'ch':
-            zahlen['ch'] += 1
+        alle = grenzen.laender_von(lat, lon)
+        laender = [land for land in alle if land in LAENDER]
+        if not laender:
+            zahlen['ch' if 'ch' in alle else 'ausserhalb'] += 1
             continue
-        if land not in LAENDER:
-            zahlen['ausserhalb'] += 1
-            continue
+        if len(laender) > 1:
+            zahlen['beide'] += 1
         name = name.strip() if isinstance(name, str) else ''
         if not name:
             zahlen['ohne_name'] += 1
             name = NAME_OHNE
-        je_land[land].append({'id': '%s%d' % (ID_VORSATZ, fid), 'k': ART, 'lat': round(lat, 5),
-                              'lon': round(lon, 5), 'name': name, 'link': SEITE % fid})
+        for land in laender:
+            je_land[land].append({'id': '%s%d' % (ID_VORSATZ, fid), 'k': ART, 'lat': round(lat, 5),
+                                  'lon': round(lon, 5), 'name': name, 'link': SEITE % fid})
     for liste in je_land.values():
         liste.sort(key=lambda e: int(e['id'][len(ID_VORSATZ):]))
     zahlen['gueltig'] = zahlen['roh'] - zahlen['ungueltig']

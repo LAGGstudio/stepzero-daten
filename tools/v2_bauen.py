@@ -63,9 +63,9 @@ def bauen(ordner, konf=None, holen=foodsharing.holen):
             if zahlen['gueltig'] < foodsharing.MINDESTENS:
                 raise foodsharing.Gescheitert('nur %d gültige Einträge (mindestens %d)'
                                               % (zahlen['gueltig'], foodsharing.MINDESTENS))
-            zeilen.append('foodsharing: %d in der Antwort, %d ungültig, DE %d, AT %d, CH %d und %d '
-                          'außerhalb weggelassen, %d ohne Namen' % (
-                              zahlen['roh'], zahlen['ungueltig'], len(fs['de']), len(fs['at']),
+            zeilen.append('foodsharing: %d in der Antwort, %d ungültig, DE %d, AT %d (davon %d in beiden), '
+                          'CH %d und %d außerhalb weggelassen, %d ohne Namen' % (
+                              zahlen['roh'], zahlen['ungueltig'], len(fs['de']), len(fs['at']), zahlen['beide'],
                               zahlen['ch'], zahlen['ausserhalb'], zahlen['ohne_name']))
         except foodsharing.Gescheitert as e:
             fs = {}

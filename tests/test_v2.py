@@ -16,6 +16,9 @@ KOELN, WIEN, ZUERICH = (50.93759, 6.96016), (48.20817, 16.37382), (47.37689, 8.5
 KONSTANZ = (47.66053, 9.16476)   # Fairteiler Palmenhaus (foodsharing 552), in DE und CH-Saum
 BASEL, SALZBURG, FREILASSING = (47.55960, 7.58858), (47.80949, 13.05501), (47.84090, 12.97760)
 STRASSBURG, OSLO, LONDON = (48.58392, 7.74553), (59.91387, 10.75225), (51.50735, -0.12776)
+# Runde 58b: Wals-Siezenheim (Land Salzburg) an der Saalach, 1 km tief im Umriss von AT und 28 m
+# im Saum des Umrisses von DE (am 25.11.2026 gerechnet).
+SALZBURG_SAUM = (47.786, 12.96)
 
 
 def marker(i, lat, lon, name='Fairteiler %d', **mehr):
@@ -75,6 +78,14 @@ class Grenzen(unittest.TestCase):
         self.assertTrue(grenzen.umriss('ch').enthaelt(*KONSTANZ))
         self.assertEqual(grenzen.land_von(*KONSTANZ), 'de')
 
+    def test_punkt_in_zwei_umrissen_gilt_fuer_beide(self):
+        """Runde 58b: ein Punkt im Saum zweier Umrisse (Salzburg/Freilassing) gilt für beide Länder."""
+        self.assertEqual(grenzen.laender_von(*SALZBURG_SAUM), ['de', 'at'])
+        self.assertEqual(grenzen.land_von(*SALZBURG_SAUM), 'at')
+        self.assertEqual(grenzen.laender_von(*KONSTANZ), ['de', 'ch'])
+        self.assertEqual(grenzen.laender_von(*WIEN), ['at'])
+        self.assertEqual(grenzen.laender_von(*OSLO), [])
+
     def test_umrisse_unveraendert_von_geofabrik(self):
         import hashlib
         erwartet = {'de': '95a1710cb613629c6cf2875c852a9af09935b6e9ee7b873c5d604a56a7e5e0bd',
@@ -106,6 +117,15 @@ class Umwandeln(unittest.TestCase):
         self.assertEqual([e['id'] for e in je_land['at']], ['fs2'])
         self.assertEqual(je_land['at'][0]['name'], 'Fairteiler (foodsharing)')
         self.assertEqual((zahlen['ch'], zahlen['ausserhalb'], zahlen['ohne_name']), (1, 2, 1))
+
+    def test_punkt_in_salzburg_kommt_in_beide_dateien(self):
+        """Runde 58b: im Saum von DE und AT in beide Dateien; in DE und CH nur nach DE (CH hat keine
+        Fairteiler von foodsharing)."""
+        je_land, zahlen = foodsharing.eintraege([marker(7, *SALZBURG_SAUM), marker(8, *KONSTANZ)])
+        self.assertEqual([e['id'] for e in je_land['de']], ['fs7', 'fs8'])
+        self.assertEqual([e['id'] for e in je_land['at']], ['fs7'])
+        self.assertEqual(je_land['de'][0], je_land['at'][0])
+        self.assertEqual((zahlen['beide'], zahlen['ch']), (1, 0))
 
     def test_ungueltiges_wird_uebergangen(self):
         je_land, zahlen = foodsharing.eintraege([
@@ -168,6 +188,14 @@ class Bauen(unittest.TestCase):
             self.assertEqual(open(os.path.join(self.ordner, land + '.json'), 'rb').read(), self.v1_vorher[land])
         self.assertEqual(pruefe_orte.pruefen_v2(self.ordner, AN), [])
         self.assertEqual(pruefe_orte.pruefen(self.ordner, heute=__import__('datetime').date(2026, 11, 25)), [])
+
+    def test_salzburg_in_beiden_dateien_und_pruefung_gruen(self):
+        v2_bauen.bauen(self.ordner, AN, holen=lambda: roh() + [marker(3000, *SALZBURG_SAUM)])
+        for land in ('de', 'at'):
+            ids = {e['id'] for e in lesen(self.ordner, 'v2', land + '.json')['eintraege']}
+            self.assertIn('fs3000', ids, land)
+        self.assertNotIn('fs3000', {e['id'] for e in lesen(self.ordner, 'v2', 'ch.json')['eintraege']})
+        self.assertEqual(pruefe_orte.pruefen_v2(self.ordner, AN), [])
 
     def test_abruf_scheitert_v2_ohne_foodsharing_und_warnung(self):
         def kaputt():

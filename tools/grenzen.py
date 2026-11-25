@@ -6,10 +6,11 @@ schneidet (tools/grenzen/<land>.poly, unverändert von
 https://download.geofabrik.de/europe/germany.poly, …/austria/austria.poly,
 …/switzerland/switzerland.poly, geholt am 25.11.2026; Geofabriks robots.txt sperrt .poly
 nicht). Es sind also dieselben Grenzen, aus denen die OSM-Orte jeder Datei kommen: der Grenze
-folgend mit einem kleinen Saum. Liegt ein Punkt in zwei Umrissen (im Saum an einer
-gemeinsamen Grenze), gewinnt der, in dem er tiefer liegt (größerer Abstand zum Rand): Bei
-gleich breitem Saum ist das das Land, in dem er wirklich liegt. Punkte im Saum zu einem
-Nachbarland außerhalb von DACH zählen zum Land des Umrisses, wie bei den OSM-Auszügen.
+folgend mit einem kleinen Saum. Seit Runde 58b gilt ein Punkt in zwei Umrissen (im Saum an
+einer gemeinsamen Grenze, etwa Salzburg/Freilassing, Bregenz/Lindau, Passau) für beide Länder
+(`laender_von`), so wie die OSM-Auszüge beider Länder ihn enthalten; `land_von` nennt das Land,
+in dem er tiefer liegt (größerer Abstand zum Rand). Punkte im Saum zu einem Nachbarland
+außerhalb von DACH zählen zum Land des Umrisses, wie bei den OSM-Auszügen.
 
 Format (.poly, OSM-Wiki „Osmosis/Polygon Filter File Format“): Name, dann je Ring eine Zeile mit
 dem Namen (ein „!“ davor: Loch), Zeilen „Länge Breite“, „END“; am Schluss noch ein „END“.
@@ -96,9 +97,15 @@ def umriss(land):
     return _UMRISSE[land]
 
 
+def laender_von(lat, lon):
+    """Alle Länder, in deren Umriss der Punkt liegt (Runde 58b), in der Reihenfolge LAENDER."""
+    return [land for land in LAENDER if umriss(land).enthaelt(lat, lon)]
+
+
 def land_von(lat, lon):
-    """'de', 'at', 'ch' oder None (außerhalb aller drei Umrisse)."""
-    treffer = [land for land in LAENDER if umriss(land).enthaelt(lat, lon)]
+    """'de', 'at', 'ch' oder None (außerhalb aller drei Umrisse); in zwei Umrissen das, in dem
+    der Punkt tiefer liegt."""
+    treffer = laender_von(lat, lon)
     if len(treffer) <= 1:
         return treffer[0] if treffer else None
     return max(treffer, key=lambda land: umriss(land).randabstand_m(lat, lon))

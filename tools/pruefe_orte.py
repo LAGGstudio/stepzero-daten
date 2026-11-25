@@ -197,7 +197,7 @@ def pruefen_v2(ordner, konf=None):
                 fehler.append('%s %s: link %r' % (land, e['id'], e['link']))
             if not _lage(e):
                 fehler.append('%s %s: Lage %r, %r' % (land, e['id'], e['lat'], e['lon']))
-            elif grenzen.land_von(e['lat'], e['lon']) != land:
+            elif land not in grenzen.laender_von(e['lat'], e['lon']):
                 fehler.append('%s %s: liegt nicht in %s' % (land, e['id'], land.upper()))
     return fehler
 

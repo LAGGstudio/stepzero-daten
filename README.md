@@ -90,9 +90,11 @@ Datei“); ältere Apps laden weiter v1 und zeigen fest „© OpenStreetMap-Mitw
 - **Nur DE und AT:** Die Antwort hat kein Land. `tools/grenzen.py` ordnet jeden Punkt mit den
   `.poly`-Umrissen zu, mit denen Geofabrik die Auszüge schneidet (`tools/grenzen/<land>.poly`,
   unverändert, am 25.11.2026 geholt, sha256 im Test): also dieselben Grenzen samt kleinem Saum
-  wie die OSM-Orte. Liegt ein Punkt in zwei Umrissen, gewinnt der, in dem er tiefer liegt
-  (Konstanz: DE). Punkte in CH und außerhalb fallen weg (25.11.2026: 1246 DE, 130 AT, 122 CH,
-  20 außerhalb).
+  wie die OSM-Orte. Liegt ein Punkt in den Umrissen von DE und AT (Saum an der Grenze, etwa
+  Salzburg/Freilassing, Bregenz/Lindau, Passau), kommt er seit Runde 58b in beide Dateien, so
+  wie die OSM-Auszüge beider Länder ihn enthalten; einer in DE und CH (Konstanz) nur nach DE.
+  Punkte nur in CH und außerhalb fallen weg (25.11.2026: 1246 DE, 130 AT, keiner in beiden,
+  122 CH, 20 außerhalb).
 - **Doppelte:** Liegt ein OSM-Fairteiler (`amenity=food_sharing`) unter 50 m von einem
   Fairteiler von foodsharing, fällt er in v2 weg (25.11.2026 gerechnet mit den Dateien vom
   23.11.: DE 115 von 172, AT 14 von 17).
