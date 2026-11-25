@@ -45,8 +45,9 @@ Ablauf, Arten, Etiketten und Prüfungen stehen im README.
   und bleiben, wie sie sind: nie foodsharing-Daten, nie `quellen` (`pruefe_orte.py` prüft das).
   `v2/<land>.json` liest nur die neue App: dieselben OSM-Einträge, dazu `quellen` und, nur mit
   `foodsharing_aktiv: true` in `konfiguration.json`, die Fairteiler von foodsharing (DE und AT,
-  nur `id`, Lage, Name, `link`; README, „Version 2“). Den Schalter stellt nur Marcel um, wenn
-  foodsharing die Nutzung bestätigt hat. Der Abruf bei foodsharing: genau ein Endpunkt, einmal je
+  nur `id`, Lage, Name, `link`; README, „Version 2“). Der Schalter ist seit Runde 58b an
+  (Marcels Auftrag, 25.11.2026: foodsharing hat die Nutzung in einer App mit In-App-Käufen
+  bestätigt); ausschalten nur auf Marcels Wort. Der Abruf bei foodsharing: genau ein Endpunkt, einmal je
   Lauf, Kennung `USER_AGENT_FOODSHARING`; eine Sitzung von Claude ruft ihn nicht ab (einmal am
   25.11.2026 zum Lesen des Formats, Runde 58).
 - **`STANDARDNAMEN` in `tools/orte.py` und `ortGarten` … `ortRefill`, `ortMarkt` in

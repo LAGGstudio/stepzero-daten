@@ -212,7 +212,7 @@ class Bauen(unittest.TestCase):
         self.assertTrue(any('nur 7 gültige Einträge' in z for z in zeilen), zeilen)
         self.assertEqual(lesen(self.ordner, 'v2', 'de.json')['quellen'], [v2_bauen.OSM_QUELLE])
 
-    def test_konfiguration_im_repo_und_standard_aus(self):
+    def test_konfiguration_im_repo_und_ohne_datei_aus(self):
         k = v2_bauen.konfiguration()
         self.assertIsInstance(k['foodsharing_aktiv'], bool)
         self.assertEqual(v2_bauen.konfiguration(os.path.join(self.ordner, 'gibt-es-nicht.json')),
@@ -287,6 +287,24 @@ class Pruefen(unittest.TestCase):
         self.assertIn('de: Quelle foodsharing fehlt, aber 150 Einträge von dort', pruefe_orte.pruefen_v2(self.ordner, AN))
         self.aendern('de', lambda d: d.update(quellen=[foodsharing.QUELLE, v2_bauen.OSM_QUELLE]))
         self.assertIn('de: v2 quellen beginnt nicht mit OpenStreetMap', pruefe_orte.pruefen_v2(self.ordner, AN))
+
+
+class Quelle(unittest.TestCase):
+    def test_namensnennung_und_lizenz_wie_vorgegeben(self):
+        """Runde 58b, vor dem Einschalten: Marcels Vorgabe und die Lizenz der API wörtlich."""
+        self.assertEqual(foodsharing.QUELLE, {
+            'text': {'de': 'foodsharing e.V. – foodsharing API', 'en': 'foodsharing e.V. – foodsharing API'},
+            'link': 'https://foodsharing.de',
+            'lizenz': 'CC BY-NC 4.0',
+            'lizenz_link': 'https://creativecommons.org/licenses/by-nc/4.0/'})
+        self.assertEqual((v2_bauen.OSM_QUELLE['lizenz'], v2_bauen.OSM_QUELLE['lizenz_link']),
+                         ('ODbL 1.0', 'https://opendatacommons.org/licenses/odbl/1-0/'))
+        with open(os.path.join(os.path.dirname(__file__), '..', 'README.md'), encoding='utf-8') as d:
+            readme = d.read()
+        for teil in ('| OpenStreetMap | © OpenStreetMap-Mitwirkende', '[ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/)',
+                     '| foodsharing | foodsharing e.V. – foodsharing API, <https://foodsharing.de>',
+                     '[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)'):
+            self.assertIn(teil, readme)
 
 
 class Kennung(unittest.TestCase):

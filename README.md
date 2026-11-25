@@ -13,16 +13,24 @@ Die Daten stammen aus OpenStreetMap: **© OpenStreetMap-Mitwirkende**, siehe
 Wer sie weiterverwendet, nennt OpenStreetMap als Quelle und gibt abgeleitete
 Datenbanken unter derselben Lizenz weiter.
 
-Seit Runde 58 (25.11.2026) können die Dateien **v2** (siehe unten) zusätzlich Fairteiler von
-**foodsharing** enthalten, nur wenn der Schalter `foodsharing_aktiv` in `konfiguration.json` an
-ist (Standard aus). Lizenz laut <https://devdocs.foodsharing.network/api/> („API license“):
-„The documentation, statistical data and all data that does not contain any information about
-users provided by the API is, unless otherwise noted, licensed under CC BY-NC 4.0“;
-Namensnennung **„foodsharing e.V. – foodsharing API“** mit Link auf <https://foodsharing.de>.
-Der Lizenz-Link auf jener Seite zeigt auf CC BY-SA 4.0, nicht auf BY-NC; ob Pro-Kauf und
-Partnerlinks der App mit „NC“ vereinbar sind, klärt Marcel mit foodsharing, bevor er den
-Schalter einschaltet. Die Fairteiler von foodsharing stehen nie in v1 und nie in `de.json`,
-`at.json`, `ch.json`.
+Seit Runde 58 (25.11.2026) enthalten die Dateien **v2** (siehe unten) zusätzlich Fairteiler von
+**foodsharing**, solange der Schalter `foodsharing_aktiv` in `konfiguration.json` an ist. An seit
+Runde 58b (25.11.2026, Marcels Auftrag): foodsharing hat die Nutzung in einer App mit
+In-App-Käufen bestätigt (Marcel, 25.11.2026). Lizenz laut
+<https://devdocs.foodsharing.network/api/> („API license“): „The documentation, statistical data
+and all data that does not contain any information about users provided by the API is, unless
+otherwise noted, licensed under CC BY-NC 4.0“; Namensnennung **„foodsharing e.V. – foodsharing
+API“** mit Link auf <https://foodsharing.de>. Der Lizenz-Link auf jener Seite zeigt auf CC BY-SA
+4.0, nicht auf BY-NC; die Dateien nennen den Wortlaut der Seite, CC BY-NC 4.0. Die Fairteiler
+von foodsharing stehen nie in v1 und nie in `de.json`, `at.json`, `ch.json`.
+
+**Lizenz je Quelle** (so steht es auch in `quellen` jeder Datei v2, mit Text, Link, `lizenz` und
+`lizenz_link`):
+
+| Quelle | Namensnennung | Lizenz | In welchen Dateien |
+| --- | --- | --- | --- |
+| OpenStreetMap | © OpenStreetMap-Mitwirkende, <https://www.openstreetmap.org/copyright> | [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/) | alle (v1 und v2) |
+| foodsharing | foodsharing e.V. – foodsharing API, <https://foodsharing.de> | [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) | nur v2 von DE und AT, wenn sie Fairteiler von dort enthalten |
 
 Fehlt ein Ort oder stimmt etwas nicht, gehört die Korrektur in OpenStreetMap
 selbst (<https://www.openstreetmap.org>); die nächste wöchentliche Abfrage
