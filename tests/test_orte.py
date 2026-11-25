@@ -1065,9 +1065,13 @@ class Kennung(unittest.TestCase):
                 continue
             with open(os.path.join(wurzel, datei), encoding='utf-8') as d:
                 code = d.read()
-            # Jede Anfrage baut einen Request mit der Kennung, keine eigene.
+            # Jede Anfrage baut einen Request mit der Kennung, keine eigene. Einzige Ausnahme
+            # (Runde 58): der eine Abruf bei foodsharing mit Marcels Kennung für die API
+            # (USER_AGENT_FOODSHARING, test_v2.py prüft den Wortlaut), nur in foodsharing.py.
+            fs = code.count("headers={'User-Agent': USER_AGENT_FOODSHARING}")
             self.assertEqual(code.count('urllib.request.Request('),
-                             code.count("headers={'User-Agent': USER_AGENT}"), datei)
+                             code.count("headers={'User-Agent': USER_AGENT}") + fs, datei)
+            self.assertEqual(fs, 1 if datei == 'foodsharing.py' else 0, datei)
             self.assertNotIn("'StepZero-Daten/1.0 (info", code, datei)
 
     def test_kennung_kommt_beim_server_an(self):

@@ -82,6 +82,12 @@ jobs:
         run: python3 tools/hole_orte.py ausgabe
       - name: Prüfen gegen die veröffentlichte Fassung
         run: python3 tools/pruefe_orte.py ausgabe "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}"
+      # Runde 58: die Dateien v2 für die neue App (Quellen in der Datei, Fairteiler von
+      # foodsharing nur mit foodsharing_aktiv in konfiguration.json); v1 bleibt, wie geprüft.
+      - name: Dateien v2 (Quellen, foodsharing)
+        run: python3 tools/v2_bauen.py ausgabe
+      - name: v2 prüfen
+        run: python3 tools/pruefe_orte.py --v2 ausgabe
       - name: Stand für stand.json
         id: stand
         env:

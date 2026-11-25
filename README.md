@@ -13,6 +13,17 @@ Die Daten stammen aus OpenStreetMap: **© OpenStreetMap-Mitwirkende**, siehe
 Wer sie weiterverwendet, nennt OpenStreetMap als Quelle und gibt abgeleitete
 Datenbanken unter derselben Lizenz weiter.
 
+Seit Runde 58 (25.11.2026) können die Dateien **v2** (siehe unten) zusätzlich Fairteiler von
+**foodsharing** enthalten, nur wenn der Schalter `foodsharing_aktiv` in `konfiguration.json` an
+ist (Standard aus). Lizenz laut <https://devdocs.foodsharing.network/api/> („API license“):
+„The documentation, statistical data and all data that does not contain any information about
+users provided by the API is, unless otherwise noted, licensed under CC BY-NC 4.0“;
+Namensnennung **„foodsharing e.V. – foodsharing API“** mit Link auf <https://foodsharing.de>.
+Der Lizenz-Link auf jener Seite zeigt auf CC BY-SA 4.0, nicht auf BY-NC; ob Pro-Kauf und
+Partnerlinks der App mit „NC“ vereinbar sind, klärt Marcel mit foodsharing, bevor er den
+Schalter einschaltet. Die Fairteiler von foodsharing stehen nie in v1 und nie in `de.json`,
+`at.json`, `ch.json`.
+
 Fehlt ein Ort oder stimmt etwas nicht, gehört die Korrektur in OpenStreetMap
 selbst (<https://www.openstreetmap.org>); die nächste wöchentliche Abfrage
 übernimmt sie.
@@ -45,6 +56,56 @@ Tage, Tagesbereiche, Zeiten und mehrere Regeln mit Semikolon, kein
 Sprachmodell; was nicht passt, etwa Feiertage, Monate oder n-te Wochentage,
 bekommt keinen Text; Einzelheiten im Kopf der Datei). Ältere Apps übergehen
 die Art und das Feld.
+
+### Version 2 (seit Runde 58)
+
+[`v2/de.json`](https://laggstudio.github.io/stepzero-daten/v2/de.json),
+[`v2/at.json`](https://laggstudio.github.io/stepzero-daten/v2/at.json),
+[`v2/ch.json`](https://laggstudio.github.io/stepzero-daten/v2/ch.json): lädt nur die App ab der
+Version, die die Quellen aus der Datei zeigt (App-Repo `docs/claude/lokal.md`, „Quellen in der
+Datei“); ältere Apps laden weiter v1 und zeigen fest „© OpenStreetMap-Mitwirkende“.
+
+```json
+{"version":2,"stand":"2026-11-23","lizenz":"ODbL 1.0 (…), © OpenStreetMap-Mitwirkende, …",
+ "quellen":[{"text":{"de":"© OpenStreetMap-Mitwirkende","en":"© OpenStreetMap contributors"},"link":"https://www.openstreetmap.org/copyright","lizenz":"ODbL 1.0","lizenz_link":"https://opendatacommons.org/licenses/odbl/1-0/"},
+            {"text":{"de":"foodsharing e.V. – foodsharing API","en":"foodsharing e.V. – foodsharing API"},"link":"https://foodsharing.de","lizenz":"CC BY-NC 4.0","lizenz_link":"https://creativecommons.org/licenses/by-nc/4.0/"}],
+ "eintraege":[{"id":"fs11","k":"fairteiler","lat":50.91558,"lon":6.96416,"name":"Fairteiler am K11","link":"https://foodsharing.de/fairteiler/11"}, …]}
+```
+
+- `stand`, `lizenz` und alle OSM-Einträge genau wie in v1; `quellen` zuerst OpenStreetMap, die
+  von foodsharing genau dann, wenn die Datei Fairteiler von dort hat. Die App zeigt `quellen`
+  im Tab Lokal, so braucht eine künftige Quelle kein App-Update.
+- **Fairteiler von foodsharing** (`tools/foodsharing.py`, gebaut von `tools/v2_bauen.py`), nur
+  mit `foodsharing_aktiv: true`: ein Abruf je Lauf, nur der Endpunkt
+  `https://foodsharing.de/api/map/markers/food-share-points` (Abmachung mit der
+  foodsharing-IT: nicht rechenintensiv, täglich wäre in Ordnung), Kennung
+  `StepZero-Daten/1.0 (+https://laggstudio.de; info.laggstudio@gmail.com)`
+  (`USER_AGENT_FOODSHARING`), keine Abrufe je Fairteiler; zwei Versuche mit 120 s Pause nur bei
+  Netzfehler und 5xx, bei 4xx keiner mehr. Übernommen werden nur `id`, `lat`, `lon` und `name`,
+  nie ein anderes Feld der Antwort (am 25.11.2026: `id`, `name`, `lat`, `lon`, `categoryType`,
+  1518 Einträge). Ohne Namen „Fairteiler (foodsharing)“; `id` mit Vorsatz `fs`; `link` die
+  Seite des Fairteilers bei foodsharing (`https://foodsharing.de/fairteiler/<id>`, am 25.11.2026
+  für id 11 als Seite der Plattform mit der Komponente FoodSharePoint gesehen; sie braucht
+  JavaScript).
+- **Nur DE und AT:** Die Antwort hat kein Land. `tools/grenzen.py` ordnet jeden Punkt mit den
+  `.poly`-Umrissen zu, mit denen Geofabrik die Auszüge schneidet (`tools/grenzen/<land>.poly`,
+  unverändert, am 25.11.2026 geholt, sha256 im Test): also dieselben Grenzen samt kleinem Saum
+  wie die OSM-Orte. Liegt ein Punkt in zwei Umrissen, gewinnt der, in dem er tiefer liegt
+  (Konstanz: DE). Punkte in CH und außerhalb fallen weg (25.11.2026: 1246 DE, 130 AT, 122 CH,
+  20 außerhalb).
+- **Doppelte:** Liegt ein OSM-Fairteiler (`amenity=food_sharing`) unter 50 m von einem
+  Fairteiler von foodsharing, fällt er in v2 weg (25.11.2026 gerechnet mit den Dateien vom
+  23.11.: DE 115 von 172, AT 14 von 17).
+- **Scheitert der Abruf** (oder bringt er weniger als 100 gültige Einträge), entsteht v2 ohne
+  foodsharing, mit den OSM-Fairteilern wie in v1; eine Warnung steht im Protokoll. v1 für alle
+  älteren Apps hängt nie an foodsharing.
+- **Prüfung** (`tools/pruefe_orte.py --v2 ausgabe`, im Workflow nach der Prüfung von v1):
+  OSM-Einträge wie in v1, gefehlt dürfen nur OSM-Fairteiler unter 50 m; foodsharing nur mit
+  eingeschaltetem Schalter, nur in DE und AT, nur `id`, `k`, `lat`, `lon`, `name`, `link`, jeder
+  Punkt im Umriss seines Lands; `quellen` vollständig. v1 enthält nie einen Eintrag mit `fs`-ID
+  oder `link` und keine `quellen` (sonst rot, Test `test_foodsharing_punkt_in_v1_ist_rot`).
+- Größe am 25.11.2026 mit allen Fairteilern: DE 1 558 669 Byte (v1 1 383 164), AT 700 161,
+  CH 1 164 458 (nur die Quellen dazu).
 
 ## Arten und Etiketten
 
@@ -178,7 +239,9 @@ Pipeline immer.
   die Cron-Zeile änderte zuletzt moonblazer420 (12.11.2026).
 
 Lokal: `python3 -m unittest discover -s tests`, `python3 tools/hole_orte.py`,
-`python3 tools/pruefe_orte.py ausgabe [vorher]`, `python3 tools/seite_bauen.py`,
+`python3 tools/pruefe_orte.py ausgabe [vorher]`, `python3 tools/v2_bauen.py ausgabe`
+(seit Runde 58; ruft foodsharing nur mit eingeschaltetem Schalter),
+`python3 tools/pruefe_orte.py --v2 ausgabe`, `python3 tools/seite_bauen.py`,
 `python3 tools/stand.py ausgabe`, `python3 tools/nachholen.py BASIS-URL`.
 Bis auf pyosmium für den Auszug nur Python-Standardbibliothek.
 

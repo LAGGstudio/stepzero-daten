@@ -9,7 +9,9 @@ Ablauf, Arten, Etiketten und Prüfungen stehen im README.
 
 ## Feste Regeln
 
-- Nur Python-Standardbibliothek, für den Geofabrik-Auszug pyosmium. Tests:
+- Nur Python-Standardbibliothek, für den Geofabrik-Auszug pyosmium. Daten im Repo nur
+  `stand.json`, `konfiguration.json` und die festen Umrisse `tools/grenzen/*.poly` (Geofabrik,
+  für die Zuordnung der Fairteiler von foodsharing, Runde 58). Tests:
   `python3 -m unittest discover -s tests` (kein Linter konfiguriert); Exit-Code
   aus einer Datei lesen, nie hinter einer Pipe.
 - Keine Daten im Repo (`ausgabe/` steht in `.gitignore`); veröffentlicht wird
@@ -39,6 +41,14 @@ Ablauf, Arten, Etiketten und Prüfungen stehen im README.
   lesen können: unbekannte Arten übergeht sie, fehlende Pflichtfelder machen
   die Datei für sie kaputt; die App verwirft außerdem neue Dateien mit weniger
   als 100 Einträgen.
+- **v1 und v2 (seit Runde 58):** `de.json`, `at.json`, `ch.json` (v1) lesen alle älteren Apps
+  und bleiben, wie sie sind: nie foodsharing-Daten, nie `quellen` (`pruefe_orte.py` prüft das).
+  `v2/<land>.json` liest nur die neue App: dieselben OSM-Einträge, dazu `quellen` und, nur mit
+  `foodsharing_aktiv: true` in `konfiguration.json`, die Fairteiler von foodsharing (DE und AT,
+  nur `id`, Lage, Name, `link`; README, „Version 2“). Den Schalter stellt nur Marcel um, wenn
+  foodsharing die Nutzung bestätigt hat. Der Abruf bei foodsharing: genau ein Endpunkt, einmal je
+  Lauf, Kennung `USER_AGENT_FOODSHARING`; eine Sitzung von Claude ruft ihn nicht ab (einmal am
+  25.11.2026 zum Lesen des Formats, Runde 58).
 - **`STANDARDNAMEN` in `tools/orte.py` und `ortGarten` … `ortRefill`, `ortMarkt` in
   `lib/l10n/app_de.arb` und `app_en.arb` der App gehören zusammen** (die
   Namen, die die App für Orte ohne Namen zeigt; sie gelten wie die

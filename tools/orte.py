@@ -15,6 +15,10 @@ LAENDER = ('de', 'at', 'ch')
 REPO_URL = 'https://github.com/LAGGstudio/stepzero-daten'
 KONTAKT = 'info.laggstudio@gmail.com'
 USER_AGENT = 'StepZero-Daten/1.0 (+%s; %s)' % (REPO_URL, KONTAKT)
+# Runde 58: Die foodsharing-API erlaubt Zugriffe nur mit einer eindeutigen Kennung (Nutzungsregeln
+# unter devdocs.foodsharing.network/api/); Marcels Wortlaut für genau diesen einen Abruf
+# (tools/foodsharing.py), mit der Website statt des Repos.
+USER_AGENT_FOODSHARING = 'StepZero-Daten/1.0 (+https://laggstudio.de; %s)' % KONTAKT
 
 # Je Art die Etiketten, die sie auslösen; die erste passende Art gewinnt.
 # repaircafe: `repair_cafe=yes` wie vorgegeben (am 9.11.2026 weltweit nicht in
