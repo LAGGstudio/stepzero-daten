@@ -235,11 +235,12 @@ Pipeline immer.
   Warnung (`::warning::`) an den Lauf, und der Job `rueckfall` (nur
   `issues: write`, nach der Veröffentlichung) kommentiert das offene Issue mit
   dem Label `lauf-gescheitert` oder legt eins an („Orte: Lauf mit Rückfall“),
-  mit Quelle und Stand je Land.
+  mit Quelle und Stand je Land. Bleibt ein Land `zu_alt`, übernimmt das
+  `melden` (der Lauf ist dann rot, Runde 59b).
 - **stand.json:** Jeder erfolgreiche Lauf committet nach der Veröffentlichung
   `stand.json` auf `main` (Job `stand`, nur `contents: write`): Laufdatum,
-  Quelle (seit Runde 59 je Land: `geofabrik`, `gwdg` oder `behalten`; bis
-  Runde 58 ein Text), Datenstand und Zahl der Einträge je Land, Commit als
+  Quelle (seit Runde 59 je Land: `geofabrik`, `gwdg`, `behalten`, seit 59b
+  `zu_alt`; bis Runde 58 ein Text), Datenstand und Zahl der Einträge je Land, Commit als
   `github-actions[bot]`; ohne Änderung kein Commit. Vorher erzeugte ein Lauf
   keinen Commit.
 - **60-Tage-Regel:** „In a public repository, scheduled workflows are
@@ -337,11 +338,19 @@ letzten. Seit dem 20.11.2026 deshalb:
   Land wie gewohnt aus der behaltenen v1 plus foodsharing.
 - **Jedes Land für sich** (Entscheidung 4): Ein gescheitertes Land hält die
   anderen nicht auf; erst wenn alle versucht sind, entscheidet sich der Lauf.
-  Ist für ein Land weder ein Auszug noch die veröffentlichte Datei zu haben
-  (älter als 13 Tage, nicht abrufbar), endet `hole_orte.py` mit Exit-Code 1:
-  Die Schritte danach laufen nicht, nichts wird veröffentlicht, online bleibt
-  die alte Fassung, `melden` legt das Issue an. Ein Auszug ohne Datenstand
-  zählt wie ein gescheiterter (bis Runde 58 brach er den ganzen Lauf ab).
+  Ein Auszug ohne Datenstand zählt wie ein gescheiterter (bis Runde 58 brach
+  er den ganzen Lauf ab).
+- **Zu alt** (seit Runde 59b, Marcels Punkt 1): Ist die veröffentlichte Datei
+  eines Lands ohne Quelle älter als 13 Tage, bleibt sie trotzdem, v1 und v2
+  Byte für Byte wie online (`zu_alt`; gibt es online keine v2, entsteht sie aus
+  v1). Die frischen Länder werden veröffentlicht, `stand.json` committet, und
+  erst danach macht der Job `zu_alt` den Lauf rot; `melden` kommentiert das
+  Issue mit Quelle je Land. `pruefe_orte.py` lässt dafür die 30-Tage-Grenze
+  weg, aber nur für eine Datei, die der veröffentlichten genau gleicht (sie
+  erneut zu veröffentlichen ändert nichts). Bis Runde 59 war „zu alt“ rot ohne
+  Veröffentlichen. Nur wenn die veröffentlichte Datei eines Lands gar nicht zu
+  holen ist, endet `hole_orte.py` weiter mit Exit-Code 1 und nichts wird
+  veröffentlicht: Das Land fehlte sonst danach auf GitHub Pages.
 - **Kein Rückfall auf Overpass** (seit Runde 54, 21.11.2026): Bis dahin fragte
   ein Land, dessen Auszug nicht kam, Overpass (`overpass.private.coffee`).
   Dieser Server lieferte am 21.11.2026 Daten, die vier bis sechs Monate alt

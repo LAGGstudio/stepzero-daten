@@ -615,6 +615,29 @@ class Pruefung(unittest.TestCase):
         f = self.pruefen(self.ordner({l: datei(gueltig(l, n=1000)) for l in ('de', 'ch')} | {'at': datei(gueltig('at', n=999))}))
         self.assertEqual(f, ['at: nur 999 Einträge (mindestens 1000)'])
 
+    def test_altersgrenze_entfaellt_nur_fuer_die_veroeffentlichte_datei(self):
+        # Runde 59b: Ein Land, das wie online bleibt (zu_alt), hält die frischen nicht auf. Eine
+        # geänderte Datei mit demselben alten Stand fällt weiter durch.
+        alt_min = pruefe_orte.MIN_EINTRAEGE
+        pruefe_orte.MIN_EINTRAEGE = 1
+        try:
+            neu, vorher = tempfile.mkdtemp(), tempfile.mkdtemp()
+            for land in orte.LAENDER:
+                d = datei(gueltig(land, n=3), stand='2026-10-01')  # 39 Tage vor HEUTE + 30
+                for ordner in (neu, vorher):
+                    with open(os.path.join(ordner, land + '.json'), 'w', encoding='utf-8') as f:
+                        json.dump(d, f)
+            heute = datetime.date(2026, 11, 9)
+            self.assertEqual(pruefe_orte.pruefen(neu, vorher, heute=heute), [])
+            d = datei(gueltig('at', n=4), stand='2026-10-01')
+            with open(os.path.join(neu, 'at.json'), 'w', encoding='utf-8') as f:
+                json.dump(d, f)
+            self.assertEqual(pruefe_orte.pruefen(neu, vorher, heute=heute),
+                             ['at: stand 2026-10-01 ist 39 Tage alt (höchstens 30)'])
+            self.assertIn('de: stand 2026-10-01 ist 39 Tage alt (höchstens 30)', pruefe_orte.pruefen(neu, None, heute=heute))
+        finally:
+            pruefe_orte.MIN_EINTRAEGE = alt_min
+
     def test_stand_hoechstens_30_tage_alt(self):
         self.assertEqual(self.pruefen(self.ordner({'de': datei(gueltig(), stand='2026-10-10')})), [])
         f = self.pruefen(self.ordner({'de': datei(gueltig(), stand='2026-10-09')}))
@@ -1069,18 +1092,30 @@ class LandFuerLand(unittest.TestCase):
         os.environ.pop('ORTE_QUELLEN_DATEI', None)
         os.environ['ORTE_VEROEFFENTLICHT'] = KEIN_PAGES
 
-    def frisch(self, n=1, stand=None):
+    MITTE = {'de': (50.93759, 6.96016), 'at': (48.20817, 16.37382), 'ch': (47.37689, 8.54169)}
+
+    def frisch(self, n=1, stand=None, land='de'):
+        lat, lon = self.MITTE[land]
         return {'osm3s': {'timestamp_osm_base': (stand or self.HEUTE - datetime.timedelta(days=1)).isoformat()
                           + 'T21:21:00Z'},
-                'elements': [knoten(i, {'amenity': 'drinking_water'}) for i in range(1, n + 1)]}
+                'elements': [knoten(i, {'amenity': 'drinking_water'}, lat=lat, lon=lon) for i in range(1, n + 1)]}
 
-    def veroeffentlichen(self, land, alter_tage, n=3):
-        """Legt <land>.json auf den lokalen Pages-Ersatz, Stand alter_tage vor HEUTE; gibt die Byte."""
+    def veroeffentlichen(self, land, alter_tage, n=3, v2=False):
+        """Legt <land>.json (und mit v2 auch v2/<land>.json, passend zu v1, ohne foodsharing) auf den
+        lokalen Pages-Ersatz, Stand alter_tage vor HEUTE; gibt die Byte von v1 (mit v2: beide)."""
+        import v2_bauen
         stand = (self.HEUTE - datetime.timedelta(days=alter_tage)).isoformat()
-        inhalt = json.dumps(datei(gueltig(land, n=n), stand=stand), ensure_ascii=False,
-                            separators=(',', ':')).encode('utf-8')
+        d1 = datei(gueltig(land, n=n), stand=stand)
+        inhalt = json.dumps(d1, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
         _Pages.dateien['/%s.json' % land] = inhalt
-        return inhalt
+        if not v2:
+            return inhalt
+        d2 = {'version': 2, 'stand': stand, 'lizenz': d1['lizenz'], 'quellen': [v2_bauen.OSM_QUELLE],
+              'eintraege': d1['eintraege']}
+        # Mit Leerzeichen geschrieben, damit ein Neubau (kompakt) sich in den Byte unterscheidet.
+        inhalt2 = json.dumps(d2, ensure_ascii=False).encode('utf-8')
+        _Pages.dateien['/v2/%s.json' % land] = inhalt2
+        return inhalt, inhalt2
 
     def main(self, *laender):
         """hole_orte.main mit ORTE_QUELLEN_DATEI; gibt (Exit-Code oder None, stdout) zurück."""
@@ -1107,7 +1142,7 @@ class LandFuerLand(unittest.TestCase):
                 g = self.geofabrik.Gescheitert('%s: Auszug von %s nach 1 Versuchen nicht vollständig' % (land, name))
                 g.sperre = sperre
                 raise g
-            return self.frisch(2)
+            return self.frisch(2, land=land)
         self.geofabrik.holen = holen
         return aufrufe
 
@@ -1231,19 +1266,77 @@ class LandFuerLand(unittest.TestCase):
         self.assertEqual(sum(1 for e in v2['eintraege'] if e['id'].startswith('fs')), foodsharing.MINDESTENS)
         self.assertEqual(v2['quellen'], [v2_bauen.OSM_QUELLE, foodsharing.QUELLE])
 
-    def test_at_zu_alt_macht_den_lauf_rot(self):
-        self.veroeffentlichen('at', 14)
+    def test_at_zu_alt_bleibt_wie_online_de_wird_veroeffentlicht(self):
+        # Runde 59b, Marcels Punkt 1 und Probe: AT 14 Tage alt, DE frisch → DE wird veröffentlicht,
+        # AT bleibt Byte für Byte (v1 und v2), der Lauf endet erst nach dem Veröffentlichen rot.
+        # Bis Runde 59 war das „rot, nichts veröffentlicht“.
+        import stand, v2_bauen
+        v1_alt, v2_alt = self.veroeffentlichen('at', 14, v2=True)
         aufrufe = self.auszuege(scheitern=('at',))
         code, ausgabe = self.main()
-        self.assertNotIn(code, (0, None), 'rot')
-        self.assertIn('at', str(code))
+        self.assertIsNone(code, 'der Schritt „Orte holen“ bleibt grün, damit veröffentlicht wird')
         self.assertEqual([l for l, _ in aufrufe], ['de', 'at', 'ch'], 'CH läuft nach AT trotzdem')
-        self.assertEqual(sorted(os.listdir(self.ziel)), ['ch.json', 'de.json'])
-        self.assertFalse(os.path.exists(self.quellen), 'keine Quellen-Datei, der Schritt scheitert')
-        self.assertIn('::error::at: kein Auszug, und die veröffentlichte Datei bleibt nicht: veröffentlichte Datei '
-                      'hat Stand 2026-11-16, 14 Tage alt (höchstens 13)', ausgabe)
-        self.assertIn('Quellen: de geofabrik, at GESCHEITERT, ch geofabrik', ausgabe)
-        self.assertIn('at: Datei fehlt', pruefe_orte.pruefen(self.ziel))
+        with open(os.path.join(self.ziel, 'at.json'), 'rb') as d:
+            self.assertEqual(d.read(), v1_alt)
+        self.assertEqual(self.quellen_lesen(), {'de': 'geofabrik', 'at': 'zu_alt', 'ch': 'geofabrik'})
+        self.assertIn('::error::at: kein Auszug, und die veröffentlichte Datei ist zu alt (Stand 2026-11-16, 14 '
+                      'Tage, höchstens 13); sie bleibt mit v1 und v2 wie online', ausgabe)
+        self.assertIn('Quellen: de geofabrik, at zu_alt, ch geofabrik', ausgabe)
+        self.assertEqual([p for p, _ in _Pages.anfragen], ['/at.json', '/v2/at.json'])
+        # v2: AT bleibt wie online, DE und CH entstehen neu; kein foodsharing-Abruf nötig (aus).
+        zeilen = v2_bauen.bauen(self.ziel, {'foodsharing_aktiv': False}, quellen=self.quellen_lesen())
+        self.assertIn('at: v2 bleibt Byte für Byte wie online (zu_alt)', zeilen)
+        with open(os.path.join(self.ziel, 'v2', 'at.json'), 'rb') as d:
+            self.assertEqual(d.read(), v2_alt)
+        with open(os.path.join(self.ziel, 'v2', 'de.json'), encoding='utf-8') as d:
+            self.assertEqual(json.load(d)['stand'], '2026-11-29')
+        # Die Prüfungen lassen das durch (AT gleicht der veröffentlichten Datei).
+        alt_min = pruefe_orte.MIN_EINTRAEGE
+        pruefe_orte.MIN_EINTRAEGE = 1
+        try:
+            self.assertEqual(pruefe_orte.pruefen(self.ziel, self.pages, heute=self.HEUTE), [])
+            self.assertEqual(pruefe_orte.pruefen_v2(self.ziel, {'foodsharing_aktiv': False}), [])
+        finally:
+            pruefe_orte.MIN_EINTRAEGE = alt_min
+        daten = stand.berechnen(self.ziel, heute=self.HEUTE)
+        self.assertEqual(stand.zu_alt(daten), 'at')
+        self.assertEqual(daten['stand']['at'], '2026-11-16')
+
+    def test_zu_alt_ohne_v2_online_entsteht_v2_aus_v1(self):
+        import v2_bauen
+        v1_alt = self.veroeffentlichen('at', 20)
+        self.auszuege(scheitern=('at',))
+        code, ausgabe = self.main()
+        self.assertIsNone(code)
+        self.assertIn('sie bleibt wie online (v2 gibt es online nicht, sie entsteht aus v1)', ausgabe)
+        self.assertFalse(os.path.exists(os.path.join(self.ziel, 'v2', 'at.json')))
+        zeilen = v2_bauen.bauen(self.ziel, {'foodsharing_aktiv': False}, quellen=self.quellen_lesen())
+        self.assertIn('at: v2 gibt es online nicht, sie entsteht aus v1 (zu_alt)', zeilen)
+        with open(os.path.join(self.ziel, 'v2', 'at.json'), encoding='utf-8') as d:
+            self.assertEqual(json.load(d)['eintraege'], json.loads(v1_alt)['eintraege'])
+
+    def test_zu_alt_v2_nicht_abrufbar_nichts_veroeffentlicht(self):
+        import urllib.error
+        v1 = self.veroeffentlichen('at', 20)
+
+        def laden(url):
+            if url.endswith('/v2/at.json'):
+                raise urllib.error.URLError(ConnectionResetError(104, 'reset'))
+            return v1
+        with self.assertRaises(hole_orte.NichtBehalten):
+            hole_orte.v2_behalten('at', self.pages, laden=laden)
+        self.assertIsNone(hole_orte.v2_behalten('ch', self.pages), '404: keine v2 online')
+
+    def test_behalten_baut_v2_neu_zu_alt_nicht(self):
+        # Innerhalb der Grenze entsteht v2 neu aus v1 (Runde 59); nur zu_alt behält die v2 von online.
+        import v2_bauen
+        self.veroeffentlichen('at', 13, v2=True)
+        self.auszuege(scheitern=('at',))
+        self.assertIsNone(self.main()[0])
+        self.assertEqual(self.quellen_lesen()['at'], 'behalten')
+        self.assertEqual([p for p, _ in _Pages.anfragen], ['/at.json'], 'v2 nicht geholt')
+        self.assertNotIn('at: v2 bleibt', '\n'.join(
+            v2_bauen.bauen(self.ziel, {'foodsharing_aktiv': False}, quellen=self.quellen_lesen())))
 
     def test_de_scheitert_at_und_ch_laufen_trotzdem(self):
         # DE scheitert an beiden Quellen (Marcels Antwort: DE behält wie AT und CH).
@@ -1269,8 +1362,9 @@ class LandFuerLand(unittest.TestCase):
         self.assertEqual([l for l, _ in aufrufe], ['de', 'de', 'at', 'ch'])
         self.assertEqual(sorted(os.listdir(self.ziel)), ['at.json', 'ch.json'])
         self.assertFalse(os.path.exists(self.quellen))
-        self.assertIn('::error::de: kein Auszug, und die veröffentlichte Datei bleibt nicht: veröffentlichte '
+        self.assertIn('::error::de: kein Auszug, und die veröffentlichte Datei ist nicht zu haben: veröffentlichte '
                       'Datei %s/de.json nicht zu holen' % self.pages, ausgabe)
+        self.assertIn('nichts wird veröffentlicht', str(code))
 
     def test_abgebrochene_oder_kaputte_veroeffentlichte_datei_bleibt_nicht(self):
         import http.client
@@ -1495,10 +1589,14 @@ class Stand(unittest.TestCase):
             with open(os.path.join(ordner, land + '.json'), 'w', encoding='utf-8') as d:
                 json.dump(datei(gueltig(land, n=2), stand='2026-11-29'), d)
         quellen = os.path.join(ordner, 'quellen.json')
-        for inhalt, rueckfall in (({'de': 'geofabrik', 'at': 'geofabrik', 'ch': 'geofabrik'}, 'rueckfall='),
-                                  ({'de': 'gwdg', 'at': 'geofabrik', 'ch': 'geofabrik'},
-                                   'rueckfall=DE: gwdg (Stand 2026-11-29); AT: geofabrik (Stand 2026-11-29); '
-                                   'CH: geofabrik (Stand 2026-11-29)')):
+        for inhalt, rueckfall, alt in (
+                ({'de': 'geofabrik', 'at': 'geofabrik', 'ch': 'geofabrik'}, 'rueckfall=', 'zu_alt='),
+                ({'de': 'gwdg', 'at': 'geofabrik', 'ch': 'geofabrik'},
+                 'rueckfall=DE: gwdg (Stand 2026-11-29); AT: geofabrik (Stand 2026-11-29); '
+                 'CH: geofabrik (Stand 2026-11-29)', 'zu_alt='),
+                ({'de': 'geofabrik', 'at': 'zu_alt', 'ch': 'zu_alt'},
+                 'rueckfall=DE: geofabrik (Stand 2026-11-29); AT: zu_alt (Stand 2026-11-29); '
+                 'CH: zu_alt (Stand 2026-11-29)', 'zu_alt=at,ch')):
             with open(quellen, 'w', encoding='utf-8') as d:
                 json.dump(inhalt, d)
             lauf = subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), '..', 'tools', 'stand.py'),
@@ -1506,10 +1604,10 @@ class Stand(unittest.TestCase):
                                   env=dict(os.environ, ORTE_QUELLEN_DATEI=quellen, PYTHONDONTWRITEBYTECODE='1'))
             self.assertEqual(lauf.returncode, 0, lauf.stderr)
             zeilen = lauf.stdout.splitlines()
-            self.assertEqual(len(zeilen), 2, zeilen)
+            self.assertEqual(len(zeilen), 3, zeilen)
             self.assertTrue(zeilen[0].startswith('stand={'))
             self.assertEqual(json.loads(zeilen[0][6:])['quelle'], inhalt)
-            self.assertEqual(zeilen[1], rueckfall)
+            self.assertEqual(zeilen[1:], [rueckfall, alt])
 
 
 class Workflow(unittest.TestCase):
@@ -1533,7 +1631,8 @@ class Workflow(unittest.TestCase):
         # Läufen); jeder Job läuft fest auf ubuntu-24.04.
         import re
         runner = re.findall(r'^    runs-on: (\S+)$', self.text, re.M)
-        self.assertEqual(runner, ['ubuntu-24.04'] * 6, 'vorab, bauen, veroeffentlichen, stand, rueckfall, melden')
+        self.assertEqual(runner, ['ubuntu-24.04'] * 7,
+                         'vorab, bauen, veroeffentlichen, stand, rueckfall, zu_alt, melden')
         self.assertNotIn('ubuntu-latest', self.text)
 
     def test_krumme_minute_und_osmium_gepinnt(self):
@@ -1585,11 +1684,12 @@ class Workflow(unittest.TestCase):
     def test_zeitgrenze_und_quellen_datei(self):
         bauen = self.job('bauen')
         self.assertIn('\n    timeout-minutes: 240\n', bauen)
-        self.assertEqual(bauen.count('ORTE_QUELLEN_DATEI: ${{ runner.temp }}/quellen.json'), 2)
+        # holen, v2 (seit Runde 59b: welche v2 wie online bleiben) und stand
+        self.assertEqual(bauen.count('ORTE_QUELLEN_DATEI: ${{ runner.temp }}/quellen.json'), 3)
 
     def test_melden_bei_fehler_nur_mit_issues_write(self):
         melden = self.job('melden')
-        self.assertIn('needs: [vorab, bauen, veroeffentlichen, stand, rueckfall]', melden)
+        self.assertIn('needs: [vorab, bauen, veroeffentlichen, stand, rueckfall, zu_alt]', melden)
         self.assertIn('if: ${{ failure() }}', melden)
         rechte = melden.split('permissions:\n', 1)[1].split('\n    env:', 1)[0]
         self.assertEqual(rechte.split(), ['issues:', 'write'])
@@ -1605,7 +1705,8 @@ class Workflow(unittest.TestCase):
                       '${{ github.event.repository.name }}"', holen)
         rueckfall = self.job('rueckfall')
         self.assertIn('needs: [bauen, veroeffentlichen]', rueckfall)
-        self.assertIn("if: ${{ needs.bauen.outputs.rueckfall != '' }}", rueckfall)
+        self.assertIn("if: ${{ needs.bauen.outputs.rueckfall != '' && needs.bauen.outputs.zu_alt == '' }}",
+                      rueckfall)
         rechte = rueckfall.split('permissions:\n', 1)[1].split('\n    env:', 1)[0]
         self.assertEqual(rechte.split(), ['issues:', 'write'])
         self.assertIn('RUECKFALL: ${{ needs.bauen.outputs.rueckfall }}', rueckfall)
@@ -1613,12 +1714,13 @@ class Workflow(unittest.TestCase):
         self.assertNotIn('${{', skript, 'Werte nur über env, nie in das Skript eingesetzt')
         self.assertLess(self.text.index('\n  rueckfall:\n'), self.text.index('\n  melden:\n'))
 
-    def rueckfall_skript(self, offen):
-        """Führt den Schritt „Warnung und Issue“ mit bash aus, gh durch ein Skript ersetzt, das
-        seine Argumente mitschreibt; `offen` ist die Nummer des offenen Issues oder ''."""
+    def rueckfall_skript(self, offen, job='rueckfall', **env):
+        """Führt den (einzigen) Schritt des Jobs mit bash aus, gh durch ein Skript ersetzt, das
+        seine Argumente mitschreibt; `offen` ist die Nummer des offenen Issues oder ''. Gibt
+        (stdout, Aufrufe von gh, Exit-Code) zurück; ohne `env` mit dem Text eines Rückfalls."""
         import subprocess
         zeilen = []
-        for z in self.job('rueckfall').split('        run: |\n', 1)[1].splitlines():
+        for z in self.job(job).split('        run: |\n', 1)[1].splitlines():
             if z.strip() and not z.startswith(' ' * 10):
                 break  # Ende des Blocks (etwa die Kommentare vor dem Job melden)
             zeilen.append(z[10:])
@@ -1629,26 +1731,60 @@ class Workflow(unittest.TestCase):
             d.write('#!/bin/bash\nprintf "%%s\\n---\\n" "$*" >> "%s"\n'
                     'if [ "$1 $2" = "issue list" ]; then echo "%s"; fi\n' % (protokoll, offen))
         os.chmod(os.path.join(ordner, 'gh'), 0o755)
+        env = env or {'RUECKFALL': 'DE: gwdg (Stand 2026-11-29); AT: behalten (Stand 2026-11-19); '
+                                   'CH: behalten (Stand 2026-11-19)'}
         lauf = subprocess.run(['bash', '-e', '-c', skript], capture_output=True, text=True, env=dict(
             os.environ, PATH=ordner + os.pathsep + os.environ['PATH'], LAUF='https://example.invalid/runs/1',
-            ANLASS='schedule', RUECKFALL='DE: gwdg (Stand 2026-11-29); AT: behalten (Stand 2026-11-19); '
-                                         'CH: behalten (Stand 2026-11-19)'))
-        self.assertEqual(lauf.returncode, 0, lauf.stderr)
-        with open(protokoll, encoding='utf-8') as d:
-            return lauf.stdout, d.read()
+            ANLASS='schedule', **env))
+        gh = ''
+        if os.path.exists(protokoll):
+            with open(protokoll, encoding='utf-8') as d:
+                gh = d.read()
+        return lauf.stdout, gh, lauf.returncode
 
     def test_rueckfall_kommentiert_das_offene_issue(self):
-        ausgabe, gh = self.rueckfall_skript('3')
+        ausgabe, gh, code = self.rueckfall_skript('3')
+        self.assertEqual(code, 0)
         self.assertIn('::warning::Lauf mit Rückfall: DE: gwdg (Stand 2026-11-29); AT: behalten', ausgabe)
         self.assertIn('issue comment 3 --body Lauf mit Rückfall (schedule, ', gh)
         self.assertIn('Quelle je Land: DE: gwdg (Stand 2026-11-29); AT: behalten (Stand 2026-11-19)', gh)
         self.assertNotIn('issue create', gh)
 
     def test_rueckfall_legt_ein_issue_an(self):
-        _, gh = self.rueckfall_skript('')
+        _, gh, code = self.rueckfall_skript('')
+        self.assertEqual(code, 0)
         self.assertIn("issue create --title Orte: Lauf mit Rückfall --label lauf-gescheitert --body Lauf mit "
                       "Rückfall (schedule, ", gh)
         self.assertNotIn('issue comment', gh)
+
+    def test_zu_alt_rot_erst_nach_veroeffentlichen_und_stand(self):
+        # Runde 59b, Punkt 1: der Lauf wird erst rot, wenn veröffentlicht und stand.json committet ist.
+        bauen = self.job('bauen')
+        self.assertIn('zu_alt: ${{ steps.stand.outputs.zu_alt }}', bauen)
+        v2 = bauen[bauen.index('- name: Dateien v2'):bauen.index('tools/v2_bauen.py ausgabe')]
+        self.assertIn('ORTE_QUELLEN_DATEI: ${{ runner.temp }}/quellen.json', v2)
+        zu_alt = self.job('zu_alt')
+        self.assertIn('needs: [bauen, veroeffentlichen, stand]', zu_alt)
+        self.assertIn("if: ${{ needs.bauen.outputs.zu_alt != '' }}", zu_alt)
+        self.assertIn('permissions: {}', zu_alt)
+        self.assertLess(self.text.index('\n  stand:\n'), self.text.index('\n  zu_alt:\n'))
+        ausgabe, gh, code = self.rueckfall_skript('', job='zu_alt', ZU_ALT='at')
+        self.assertEqual(code, 1, 'der Job scheitert')
+        self.assertIn('::error::Zu alt und ohne Quelle: at (blieb wie online)', ausgabe)
+        self.assertEqual(gh, '', 'kein gh in diesem Job')
+
+    def test_melden_nennt_zu_alt_und_die_quellen(self):
+        _, gh, code = self.rueckfall_skript('3', job='melden', ZU_ALT='at',
+                                            RUECKFALL='DE: geofabrik (Stand 2026-11-29); AT: zu_alt (Stand 2026-11-16); '
+                                                      'CH: geofabrik (Stand 2026-11-29)')
+        self.assertEqual(code, 0)
+        self.assertIn('issue comment 3 --body Lauf rot nach dem Veröffentlichen (schedule, ', gh)
+        self.assertIn('Quelle je Land: DE: geofabrik (Stand 2026-11-29); AT: zu_alt (Stand 2026-11-16)', gh)
+        self.assertIn('Zu alt und ohne Quelle: at. Diese Länder blieben Byte für Byte wie online (v1 und v2)', gh)
+        _, gh, code = self.rueckfall_skript('', job='melden', ZU_ALT='', RUECKFALL='')
+        self.assertIn("issue create --title Orte: Lauf gescheitert --label lauf-gescheitert --body Lauf gescheitert "
+                      "(schedule, ", gh)
+        self.assertIn('Online bleibt die zuletzt veröffentlichte Fassung.', gh)
 
     def test_stand_nach_der_veroeffentlichung_nur_mit_contents_write(self):
         stand = self.job('stand')

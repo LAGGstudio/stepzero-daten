@@ -63,6 +63,8 @@ jobs:
       # Runde 59: leer, wenn alle Länder von Geofabrik kamen; sonst je Land
       # Quelle und Stand (Spiegel oder behalten), für den Job rueckfall.
       rueckfall: ${{ steps.stand.outputs.rueckfall }}
+      # Runde 59b: Länder, die blieben, obwohl ihre Datei älter als 13 Tage ist („at,ch“).
+      zu_alt: ${{ steps.stand.outputs.zu_alt }}
     steps:
       - name: Rote Probe (nur von Hand mit fehlerprobe)
         if: ${{ inputs.fehlerprobe }}
@@ -92,6 +94,9 @@ jobs:
       # Runde 58: die Dateien v2 für die neue App (Quellen in der Datei, Fairteiler von
       # foodsharing nur mit foodsharing_aktiv in konfiguration.json); v1 bleibt, wie geprüft.
       - name: Dateien v2 (Quellen, foodsharing)
+        env:
+          # Runde 59b: Länder, die wie online bleiben, behalten ihre v2.
+          ORTE_QUELLEN_DATEI: ${{ runner.temp }}/quellen.json
         run: python3 tools/v2_bauen.py ausgabe
       - name: v2 prüfen
         run: python3 tools/pruefe_orte.py --v2 ausgabe
@@ -147,7 +152,8 @@ jobs:
   # im offenen Issue lauf-gescheitert (oder ein neues „Orte: Lauf mit Rückfall“).
   rueckfall:
     needs: [bauen, veroeffentlichen]
-    if: ${{ needs.bauen.outputs.rueckfall != '' }}
+    # Mit einem Land „zu_alt“ endet der Lauf rot, dann kommentiert melden (Runde 59b).
+    if: ${{ needs.bauen.outputs.rueckfall != '' && needs.bauen.outputs.zu_alt == '' }}
     runs-on: ubuntu-24.04
     permissions:
       issues: write
@@ -174,10 +180,26 @@ jobs:
             gh issue create --title 'Orte: Lauf mit Rückfall' --label lauf-gescheitert --body "$text"
           fi
 
+  # Runde 59b (Marcels Punkt 1): Blieb ein Land, obwohl seine Datei älter als 13
+  # Tage ist, sind die frischen Länder schon veröffentlicht und stand.json
+  # committet; erst jetzt wird der Lauf rot, und melden kommentiert.
+  zu_alt:
+    needs: [bauen, veroeffentlichen, stand]
+    if: ${{ needs.bauen.outputs.zu_alt != '' }}
+    runs-on: ubuntu-24.04
+    permissions: {}
+    env:
+      ZU_ALT: ${{ needs.bauen.outputs.zu_alt }}
+    steps:
+      - name: Lauf rot nach dem Veröffentlichen
+        run: |
+          echo "::error::Zu alt und ohne Quelle: $ZU_ALT (blieb wie online); die anderen Länder sind veröffentlicht."
+          exit 1
+
   # Scheitert irgendein Job: ein Issue mit dem Label lauf-gescheitert, oder
   # ein Kommentar, wenn schon eins offen ist.
   melden:
-    needs: [vorab, bauen, veroeffentlichen, stand, rueckfall]
+    needs: [vorab, bauen, veroeffentlichen, stand, rueckfall, zu_alt]
     if: ${{ failure() }}
     runs-on: ubuntu-24.04
     permissions:
@@ -187,13 +209,23 @@ jobs:
       GH_REPO: ${{ github.repository }}
       LAUF: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       ANLASS: ${{ github.event_name }}
+      RUECKFALL: ${{ needs.bauen.outputs.rueckfall }}
+      ZU_ALT: ${{ needs.bauen.outputs.zu_alt }}
     steps:
       - name: Issue anlegen oder kommentieren
         run: |
           gh label create lauf-gescheitert --color B60205 --description 'Ein Lauf von orte.yml ist gescheitert' --force
-          text="Lauf gescheitert ($ANLASS, $(date -u +'%Y-%m-%d %H:%M') UTC): $LAUF
+          if [ -n "$ZU_ALT" ]; then
+            text="Lauf rot nach dem Veröffentlichen ($ANLASS, $(date -u +'%Y-%m-%d %H:%M') UTC): $LAUF
+
+          Quelle je Land: $RUECKFALL
+
+          Zu alt und ohne Quelle: $ZU_ALT. Diese Länder blieben Byte für Byte wie online (v1 und v2), die anderen sind frisch veröffentlicht. Weitere gescheiterte Läufe kommen als Kommentar dazu, bis dieses Issue geschlossen ist."
+          else
+            text="Lauf gescheitert ($ANLASS, $(date -u +'%Y-%m-%d %H:%M') UTC): $LAUF
 
           Online bleibt die zuletzt veröffentlichte Fassung. Weitere gescheiterte Läufe kommen als Kommentar dazu, bis dieses Issue geschlossen ist."
+          fi
           nummer=$(gh issue list --label lauf-gescheitert --state open --limit 1 --json number --jq '.[0].number // empty')
           if [ -n "$nummer" ]; then
             gh issue comment "$nummer" --body "$text"

@@ -9,6 +9,10 @@ Exit-Code 1 bei jedem Fehler; dann wird nichts veröffentlicht.
 
 `vorher` ist ein Ordner oder eine Basis-URL (die veröffentlichte Seite);
 fehlt eine Datei dort (erste Veröffentlichung), entfällt der Vergleich.
+Seit Runde 59b entfällt die Altersgrenze (MAX_ALTER_TAGE) für eine Datei, die
+genau der veröffentlichten gleicht (ein Land, das wie online bleibt): Sie
+erneut zu veröffentlichen ändert nichts, und sonst hielte ein altes Land die
+frischen auf. Alle anderen Prüfungen gelten auch für sie.
 
 Seit Runde 58: v1 (ausgabe/<land>.json, für alle älteren Apps) enthält nie foodsharing-Daten
 und keine `quellen`; `--v2` prüft ausgabe/v2/<land>.json gegen v1 (pruefen_v2): dieselben
@@ -36,7 +40,7 @@ MAX_ALTER_TAGE = 30
 FELDER = {'id', 'k', 'lat', 'lon', 'name', 'adresse', 'oeffnung', 'zeiten'}
 
 
-def schema_fehler(land, daten, heute=None):
+def schema_fehler(land, daten, heute=None, alter_pruefen=True):
     import datetime
     f = []
     if not isinstance(daten, dict):
@@ -45,7 +49,7 @@ def schema_fehler(land, daten, heute=None):
         f.append('%s: Felder %s' % (land, sorted(daten)))
     if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', str(daten.get('stand'))):
         f.append('%s: stand %r' % (land, daten.get('stand')))
-    else:
+    elif alter_pruefen:
         alter = ((heute or datetime.date.today()) - datetime.date.fromisoformat(daten['stand'])).days
         if alter > MAX_ALTER_TAGE:
             f.append('%s: stand %s ist %d Tage alt (höchstens %d)' % (land, daten['stand'], alter, MAX_ALTER_TAGE))
@@ -261,11 +265,13 @@ def pruefen(ordner, vorher=None, heute=None):
                 daten = json.load(d)
             except ValueError as e:
                 fehler.append('%s: kein JSON (%s)' % (land, e)); continue
-        f = schema_fehler(land, daten, heute) + v1_foodsharing_fehler(land, daten)
+        alt = vorher_laden(vorher, land)
+        # Runde 59b: gleicht die Datei der veröffentlichten, ohne Altersgrenze (Docstring).
+        wie_online = alt is not None and alt == daten
+        f = schema_fehler(land, daten, heute, alter_pruefen=not wie_online) + v1_foodsharing_fehler(land, daten)
         fehler += f
         if f:
             continue
-        alt = vorher_laden(vorher, land)
         if alt is not None:
             fehler += rueckgang_fehler(land, anzahlen(daten), anzahlen(alt))
     return fehler

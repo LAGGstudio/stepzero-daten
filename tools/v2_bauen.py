@@ -12,6 +12,11 @@ weiter v1 und zeigen nur diese feste Zeile, darum bleibt v1 ohne foodsharing-Dat
 Schlägt der Abruf bei foodsharing fehl, entsteht v2 ohne foodsharing (mit den OSM-Fairteilern
 wie in v1), eine Warnung steht im Protokoll, und der Lauf geht weiter: v1 für alle älteren Apps
 hängt nie an foodsharing.
+
+Seit Runde 59b: Länder, die nach ORTE_QUELLEN_DATEI (von tools/hole_orte.py) wie online bleiben
+('zu_alt', 'unveraendert'), behalten die v2, die hole_orte.py von GitHub Pages nach
+ausgabe/v2/ gelegt hat, Byte für Byte; nur wenn es dort keine gibt, entsteht sie aus v1. Bleiben
+alle Länder so, ruft der Lauf foodsharing nicht ab.
 """
 import json, os, sys
 
@@ -23,6 +28,8 @@ WURZEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 KONFIGURATION = os.path.join(WURZEL, 'konfiguration.json')
 VERSION = 2
 ORDNER = 'v2'
+# Quellen aus tools/hole_orte.py, bei denen v2 bleibt, wie sie online ist (Runde 59b).
+V2_WIE_ONLINE = ('zu_alt', 'unveraendert')
 
 OSM_QUELLE = {
     'text': {'de': '© OpenStreetMap-Mitwirkende', 'en': '© OpenStreetMap contributors'},
@@ -52,12 +59,19 @@ def datei(v1, fs):
             'eintraege': eintraege}, ersetzt
 
 
-def bauen(ordner, konf=None, holen=foodsharing.holen):
+def bauen(ordner, konf=None, holen=foodsharing.holen, quellen=None):
     """Schreibt ordner/v2/<land>.json; liefert die Zeilen fürs Protokoll. holen ist für Tests
-    austauschbar (wird bei ausgeschaltetem Schalter nie aufgerufen)."""
+    austauschbar (wird bei ausgeschaltetem Schalter nie aufgerufen). quellen ({land: quelle} aus
+    tools/hole_orte.py): Länder mit einer Quelle aus V2_WIE_ONLINE und einer schon vorhandenen
+    ordner/v2/<land>.json behalten diese Datei (Runde 59b)."""
     konf = konf or konfiguration()
+    quellen = quellen or {}
+    wie_online = {land for land in LAENDER if quellen.get(land) in V2_WIE_ONLINE
+                  and os.path.exists(os.path.join(ordner, ORDNER, land + '.json'))}
     zeilen, fs = [], {}
-    if konf['foodsharing_aktiv']:
+    if len(wie_online) == len(LAENDER):
+        zeilen.append('foodsharing: kein Abruf, alle Dateien v2 bleiben wie online')
+    elif konf['foodsharing_aktiv']:
         try:
             fs, zahlen = foodsharing.eintraege(holen())
             if zahlen['gueltig'] < foodsharing.MINDESTENS:
@@ -74,6 +88,11 @@ def bauen(ordner, konf=None, holen=foodsharing.holen):
         zeilen.append('foodsharing: aus (konfiguration.json), kein Abruf')
     os.makedirs(os.path.join(ordner, ORDNER), exist_ok=True)
     for land in LAENDER:
+        if land in wie_online:
+            zeilen.append('%s: v2 bleibt Byte für Byte wie online (%s)' % (land, quellen[land]))
+            continue
+        if quellen.get(land) in V2_WIE_ONLINE:
+            zeilen.append('%s: v2 gibt es online nicht, sie entsteht aus v1 (%s)' % (land, quellen[land]))
         with open(os.path.join(ordner, land + '.json'), encoding='utf-8') as d:
             v1 = json.load(d)
         if v1.get('lizenz') != LIZENZ:
@@ -86,10 +105,18 @@ def bauen(ordner, konf=None, holen=foodsharing.holen):
     return zeilen
 
 
+def quellen_lesen(pfad):
+    """{land: quelle} aus der Datei von tools/hole_orte.py (ORTE_QUELLEN_DATEI); ohne Datei {}."""
+    if not pfad or not os.path.exists(pfad):
+        return {}
+    with open(pfad, encoding='utf-8') as d:
+        return json.load(d)
+
+
 def main():
     ordner = sys.argv[1] if len(sys.argv) > 1 else 'ausgabe'
     konf = konfiguration(sys.argv[2]) if len(sys.argv) > 2 else konfiguration()
-    print('\n'.join(bauen(ordner, konf)))
+    print('\n'.join(bauen(ordner, konf, quellen=quellen_lesen(os.environ.get('ORTE_QUELLEN_DATEI')))))
 
 
 if __name__ == '__main__':

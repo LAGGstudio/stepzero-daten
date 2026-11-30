@@ -10,22 +10,31 @@ Monate alt waren (README, „Wiederholung“).
 Seit Runde 59 (Marcels Entscheidungen 3 und 4, 30.11.2026) steht jedes Land
 für sich: Scheitern alle Quellen eines Lands, bleibt dessen zuletzt
 veröffentlichte Datei v1 (von GitHub Pages, Byte für Byte), solange ihr
-Stand höchstens BEHALTEN_HOECHSTENS_TAGE alt ist; die anderen Länder laufen
-weiter. Ist sie älter (oder nicht zu holen), endet der Lauf mit Exit-Code 1,
-nachdem alle Länder versucht wurden; nichts wird veröffentlicht, online
-bleibt der alte Stand. Ein Land vom Spiegel oder behalten: eine Warnung
-(`::warning::`), der Lauf bleibt grün; Quelle je Land in stand.json.
+Stand höchstens BEHALTEN_HOECHSTENS_TAGE alt ist ('behalten'; v2 entsteht
+daraus neu); die anderen Länder laufen weiter. Ein Land vom Spiegel oder
+behalten: eine Warnung (`::warning::`), der Lauf bleibt grün; Quelle je Land
+in stand.json.
+
+Seit Runde 59b (Marcels Punkt 1, 30.11.2026): Ist die veröffentlichte Datei
+älter, bleibt das Land trotzdem, v1 und v2 Byte für Byte wie online
+('zu_alt'); die frischen Länder werden veröffentlicht, und erst danach macht
+der Job `zu_alt` im Workflow den Lauf rot. Exit-Code 1 (nichts wird
+veröffentlicht) nur noch, wenn die veröffentlichte Datei eines Lands gar
+nicht zu holen ist: Ohne sie fehlte das Land nach dem Veröffentlichen auf
+GitHub Pages ganz.
 
   python3 tools/hole_orte.py [ausgabe] [de at ch]
 """
-import collections, datetime, http.client, json, os, re, sys, time, traceback, urllib.request
+import collections, datetime, http.client, json, os, re, sys, time, traceback, urllib.error, urllib.request
 
 sys.path.insert(0, os.path.dirname(__file__))
 from orte import ART_NAMEN, LAENDER, LIZENZ, USER_AGENT, doppelte_zusammenfuehren, eintrag  # noqa: E402
 
 # Woher jedes Land in diesem Lauf kam, für das Protokoll und stand.json:
-# 'geofabrik', 'gwdg' (Spiegel, nur DE) oder 'behalten' (die veröffentlichte
-# Datei blieb; seit Runde 59). Bis Runde 54 auch 'overpass (<Server>)'.
+# 'geofabrik', 'gwdg' (Spiegel, nur DE), 'behalten' (die veröffentlichte
+# Datei blieb; seit Runde 59) oder 'zu_alt' (blieb, obwohl älter als
+# BEHALTEN_HOECHSTENS_TAGE, v1 und v2 wie online; seit Runde 59b). Bis
+# Runde 54 auch 'overpass (<Server>)'.
 genutzt = {}
 
 # Runde 59, Marcels Entscheidung (30.11.2026): Eine veröffentlichte Datei
@@ -41,8 +50,9 @@ VEROEFFENTLICHT = 'https://laggstudio.github.io/stepzero-daten'
 
 
 class NichtBehalten(Exception):
-    """Die veröffentlichte Datei eines Lands bleibt nicht (zu alt, nicht da,
-    nicht lesbar): das Land ist gescheitert."""
+    """Die veröffentlichte Datei eines Lands ist nicht zu haben (nicht da,
+    nicht lesbar, ohne Stand): das Land ist gescheitert, und nichts darf
+    veröffentlicht werden (es fehlte sonst online)."""
 
 
 def holen(land):
@@ -73,8 +83,9 @@ def veroeffentlicht_laden(url):
 
 
 def behalten(land, basis, heute, laden=veroeffentlicht_laden):
-    """Die veröffentlichte Datei v1 des Lands (Byte, Daten), wenn ihr Stand
-    höchstens BEHALTEN_HOECHSTENS_TAGE vor `heute` liegt; sonst NichtBehalten."""
+    """Die veröffentlichte Datei v1 des Lands als (Byte, Daten, Alter in Tagen);
+    nicht zu holen, nicht lesbar oder ohne Stand: NichtBehalten. Ob sie jung
+    genug ist (BEHALTEN_HOECHSTENS_TAGE), entscheidet main()."""
     url = basis.rstrip('/') + '/' + land + '.json'
     try:
         roh = laden(url)
@@ -84,11 +95,24 @@ def behalten(land, basis, heute, laden=veroeffentlicht_laden):
     stand = daten.get('stand') if isinstance(daten, dict) else None
     if not (isinstance(stand, str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}', stand)):
         raise NichtBehalten('veröffentlichte Datei %s ohne Stand' % url)
-    alter = (heute - datetime.date.fromisoformat(stand)).days
-    if alter > BEHALTEN_HOECHSTENS_TAGE:
-        raise NichtBehalten('veröffentlichte Datei hat Stand %s, %d Tage alt (höchstens %d)'
-                            % (stand, alter, BEHALTEN_HOECHSTENS_TAGE))
-    return roh, daten
+    return roh, daten, (heute - datetime.date.fromisoformat(stand)).days
+
+
+def v2_behalten(land, basis, laden=veroeffentlicht_laden):
+    """Die veröffentlichte Datei v2 des Lands (Byte), für 'zu_alt' (Runde 59b);
+    None, wenn es online keine gibt (404, dann baut v2_bauen sie aus v1). Jeder
+    andere Fehler: NichtBehalten (sie bliebe sonst nicht Byte für Byte)."""
+    url = basis.rstrip('/') + '/v2/' + land + '.json'
+    try:
+        roh = laden(url)
+        json.loads(roh.decode('utf-8'))
+    except urllib.error.HTTPError as fehler:
+        if fehler.code == 404:
+            return None
+        raise NichtBehalten('veröffentlichte Datei %s nicht zu holen: %s' % (url, fehler))
+    except (OSError, ValueError, http.client.HTTPException) as fehler:
+        raise NichtBehalten('veröffentlichte Datei %s nicht zu holen oder nicht lesbar: %s' % (url, fehler))
+    return roh
 
 
 def umwandeln(roh, land=''):
@@ -174,18 +198,33 @@ def main(heute=None):
                 traceback.print_exc()
             print('%s: kein Auszug (%s)' % (land, fehler), file=sys.stderr)
             try:
-                inhalt, alt = behalten(land, basis, heute)
+                inhalt, alt, alter = behalten(land, basis, heute)
+                v2 = v2_behalten(land, basis) if alter > BEHALTEN_HOECHSTENS_TAGE else None
             except NichtBehalten as nein:
-                print('::error::%s: kein Auszug, und die veröffentlichte Datei bleibt nicht: %s' % (land, nein))
+                print('::error::%s: kein Auszug, und die veröffentlichte Datei ist nicht zu haben: %s; '
+                      'nichts wird veröffentlicht' % (land, nein))
                 gescheitert.append(land)
                 continue
             with open(os.path.join(ziel, land + '.json'), 'wb') as f:
                 f.write(inhalt)
-            genutzt[land] = 'behalten'
-            print('::warning::%s: kein Auszug; die veröffentlichte Datei bleibt (Stand %s, %d Tage alt, '
-                  'höchstens %d; %d Einträge)'
-                  % (land, alt['stand'], (heute - datetime.date.fromisoformat(alt['stand'])).days,
-                     BEHALTEN_HOECHSTENS_TAGE, len(alt.get('eintraege') or [])))
+            if alter <= BEHALTEN_HOECHSTENS_TAGE:
+                genutzt[land] = 'behalten'
+                print('::warning::%s: kein Auszug; die veröffentlichte Datei bleibt (Stand %s, %d Tage alt, '
+                      'höchstens %d; %d Einträge)'
+                      % (land, alt['stand'], alter, BEHALTEN_HOECHSTENS_TAGE, len(alt.get('eintraege') or [])))
+                continue
+            # Runde 59b: zu alt, bleibt trotzdem (v1 und v2 wie online); der Lauf wird erst
+            # nach dem Veröffentlichen rot (Job zu_alt).
+            genutzt[land] = 'zu_alt'
+            if v2 is not None:
+                os.makedirs(os.path.join(ziel, 'v2'), exist_ok=True)
+                with open(os.path.join(ziel, 'v2', land + '.json'), 'wb') as f:
+                    f.write(v2)
+            print('::error::%s: kein Auszug, und die veröffentlichte Datei ist zu alt (Stand %s, %d Tage, '
+                  'höchstens %d); sie bleibt %s, die anderen Länder werden veröffentlicht, der Lauf endet danach rot'
+                  % (land, alt['stand'], alter, BEHALTEN_HOECHSTENS_TAGE,
+                     'mit v1 und v2 wie online' if v2 is not None else 'wie online (v2 gibt es online nicht, '
+                     'sie entsteht aus v1)'))
             continue
         with open(os.path.join(ziel, land + '.json'), 'w', encoding='utf-8') as f:
             json.dump(daten, f, ensure_ascii=False, separators=(',', ':'))
@@ -198,8 +237,8 @@ def main(heute=None):
     print('Quellen: %s' % ', '.join('%s %s' % (land, 'GESCHEITERT' if land in gescheitert else genutzt.get(land, '?'))
                                     for land in laender))
     if gescheitert:
-        raise SystemExit('Gescheitert: %s; nichts wird veröffentlicht, online bleibt der alte Stand'
-                         % ', '.join(gescheitert))
+        raise SystemExit('Gescheitert: %s (veröffentlichte Datei nicht zu haben); nichts wird veröffentlicht, '
+                         'online bleibt der alte Stand' % ', '.join(gescheitert))
     # Woher jedes Land kam, für stand.json (tools/stand.py); nicht in den
     # Ordner mit den veröffentlichten Dateien.
     if os.environ.get('ORTE_QUELLEN_DATEI'):

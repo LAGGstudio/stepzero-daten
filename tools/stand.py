@@ -5,10 +5,11 @@ GitHub zeitgesteuerte Läufe nach 60 Tagen abschaltet (README, „Wächter“).
 
 Seit Runde 59 steht `quelle` je Land da ({"de": "gwdg", "at": "behalten", …}):
 `geofabrik`, `gwdg` (Spiegel, nur DE) oder `behalten` (die veröffentlichte
-Datei blieb, ihr Stand steht unter `stand`). Bis Runde 58 war `quelle` ein
-Text („geofabrik“ oder „de: …, at: …“).
+Datei blieb, ihr Stand steht unter `stand`), seit Runde 59b auch `zu_alt`
+(blieb, obwohl älter als 13 Tage; der Lauf endet rot). Bis Runde 58 war
+`quelle` ein Text („geofabrik“ oder „de: …, at: …“).
 
-  python3 tools/stand.py ausgabe            # Zeilen `stand=…` und `rueckfall=…` für $GITHUB_OUTPUT
+  python3 tools/stand.py ausgabe            # Zeilen `stand=…`, `rueckfall=…`, `zu_alt=…` für $GITHUB_OUTPUT
   STAND='…' python3 tools/stand.py --schreiben stand.json
   python3 tools/stand.py --kurz stand.json  # eine Zeile für die Commit-Nachricht
 """
@@ -58,6 +59,12 @@ def rueckfall(daten):
                      for land in LAENDER)
 
 
+def zu_alt(daten):
+    """Die Länder, die blieben, obwohl ihre Datei zu alt ist (Runde 59b), als „at,ch“; sonst ''."""
+    quelle = daten['quelle'] if isinstance(daten['quelle'], dict) else {}
+    return ','.join(land for land in LAENDER if quelle.get(land) == 'zu_alt')
+
+
 def schreiben(daten, pfad):
     with open(pfad, 'w', encoding='utf-8') as d:
         json.dump(daten, d, ensure_ascii=False, indent=2)
@@ -82,6 +89,7 @@ def main():
         daten = berechnen(ordner)
         print('stand=' + json.dumps(daten, ensure_ascii=False, separators=(',', ':')))
         print('rueckfall=' + rueckfall(daten))
+        print('zu_alt=' + zu_alt(daten))
 
 
 if __name__ == '__main__':

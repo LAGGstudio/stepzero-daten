@@ -29,8 +29,10 @@ Ablauf, Arten, Etiketten und Prüfungen stehen im README.
   30 Minuten. Verweigern alle IPv4-Adressen einer Quelle die Verbindung, gilt
   das als Sperre: sofort weiter, ohne Pause. Kommt ein Land von keiner Quelle,
   bleibt seine veröffentlichte Datei, solange ihr Stand höchstens 13 Tage alt
-  ist (`BEHALTEN_HOECHSTENS_TAGE`); sonst ist der Lauf rot, nichts wird
-  veröffentlicht. Jedes Land für sich; Spiegel oder Behalten heißt grün mit
+  ist (`BEHALTEN_HOECHSTENS_TAGE`); älter: Sie bleibt trotzdem, v1 und v2 wie
+  online (`zu_alt`), die frischen Länder werden veröffentlicht, danach ist der
+  Lauf rot (Runde 59b). Nichts veröffentlicht wird nur, wenn die
+  veröffentlichte Datei eines Lands nicht zu holen ist. Jedes Land für sich; Spiegel oder Behalten heißt grün mit
   Warnung und Kommentar im Issue `lauf-gescheitert`, `stand.json` nennt die
   Quelle je Land. Kein Rückfall auf Overpass (seit Runde 54, der Server lieferte
   Monate alte Daten). README, „Wiederholung, Sperre und Rückfall“. Vor einem
