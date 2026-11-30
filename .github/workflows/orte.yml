@@ -89,9 +89,12 @@ jobs:
         run: python3 -m pip install 'osmium==4.3.*'
       # Runde 59b (Marcels Punkt 4): Erreichbarkeit von Geofabrik, GWDG und planet.osm.ch
       # mit dem Anbieter des Runners in die Zusammenfassung; lädt nichts und scheitert nie
-      # (tools/erreichbarkeit.py endet immer mit Exit-Code 0).
+      # (tools/erreichbarkeit.py endet immer mit Exit-Code 0). Nachtrag 59b: höchstens 90 s
+      # (coreutils timeout), damit eine hängende Namensauflösung den Lauf nicht bis zur
+      # Job-Grenze aufhält; danach nur eine Warnung (Exit 124 = Zeitgrenze), nie rot.
+      # Das einzige „||“ im Job bauen (Test Workflow.test_erreichbarkeit_hoechstens_90_s).
       - name: Erreichbarkeit der Quellen messen
-        run: python3 tools/erreichbarkeit.py
+        run: timeout 90 python3 tools/erreichbarkeit.py || echo "::warning::Erreichbarkeit nach 90 s abgebrochen (Exit $?), der Lauf geht weiter"
       # Runde 59: je Land für sich; DE von Geofabrik, sonst vom Spiegel der GWDG;
       # AT und CH nur von Geofabrik. Kommt ein Land von keiner Quelle, bleibt seine
       # veröffentlichte Datei, solange ihr Stand höchstens 13 Tage alt ist, sonst rot.

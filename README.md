@@ -245,7 +245,11 @@ Pipeline immer.
   DE-Spiegels; planet.osm.ch: `replication/hour/state.txt`). Geladen wird
   nichts. Das Ergebnis steht mit dem Anbieter des Runners (AWS, Azure, aus
   `/sys/class/dmi/id`, falls erkennbar) in der Zusammenfassung des Laufs. Die
-  Messung lässt den Lauf nie scheitern: Das Skript endet immer mit Exit-Code 0.
+  Messung lässt den Lauf nie scheitern: Das Skript endet immer mit Exit-Code 0,
+  und der Schritt ist auf 90 Sekunden begrenzt (`timeout 90 … || echo
+  "::warning::…"`, Nachtrag 59b), damit eine hängende Namensauflösung den Lauf
+  nicht bis zur Job-Grenze aufhält; danach steht nur eine Warnung am Lauf. Es
+  ist das einzige `||` im Job `bauen` (ein Test hält das fest).
 - **stand.json:** Jeder erfolgreiche Lauf committet nach der Veröffentlichung
   `stand.json` auf `main` (Job `stand`, nur `contents: write`): Laufdatum,
   Quelle (seit Runde 59 je Land: `geofabrik`, `gwdg`, `behalten`, seit 59b

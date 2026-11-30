@@ -1,5 +1,5 @@
 """Tests für Umwandlung und Prüfung (ohne Netz): python3 -m unittest discover -s tests"""
-import datetime, errno, hashlib, http.server, io, json, os, socket, sys, tempfile, threading, unittest
+import datetime, errno, hashlib, http.server, io, json, os, socket, sys, tempfile, threading, time, unittest
 
 
 def freier_port():
@@ -1650,9 +1650,52 @@ class Erreichbarkeit(unittest.TestCase):
                   encoding='utf-8') as d:
             text = d.read()
         bauen = text.split('\n  bauen:\n', 1)[1]
-        self.assertIn('        run: python3 tools/erreichbarkeit.py\n', bauen)
+        self.assertIn('        run: timeout 90 python3 tools/erreichbarkeit.py || echo "::warning::Erreichbarkeit nach '
+                      '90 s abgebrochen (Exit $?), der Lauf geht weiter"\n', bauen)
         self.assertLess(bauen.index('tools/erreichbarkeit.py'), bauen.index('tools/hole_orte.py'))
         self.assertLess(bauen.index("pip install 'osmium"), bauen.index('tools/erreichbarkeit.py'))
+
+    def schritt(self, skript, grenze):
+        """Führt den Befehl des Schritts aus orte.yml mit bash -e (wie GitHub) in einem Ordner aus,
+        dessen tools/erreichbarkeit.py `skript` ist; die 90 s des Workflows werden zu `grenze`
+        (die Suite soll nicht 90 s warten; Nachtrag 59b). Gibt (Exit-Code, stdout, Sekunden)."""
+        import subprocess
+        with open(os.path.join(os.path.dirname(__file__), '..', '.github', 'workflows', 'orte.yml'),
+                  encoding='utf-8') as d:
+            text = d.read()
+        zeile = text.split('      - name: Erreichbarkeit der Quellen messen\n        run: ', 1)[1].split('\n', 1)[0]
+        self.assertTrue(zeile.startswith('timeout 90 python3 tools/erreichbarkeit.py'), zeile)
+        ordner = tempfile.mkdtemp()
+        os.makedirs(os.path.join(ordner, 'tools'))
+        with open(os.path.join(ordner, 'tools', 'erreichbarkeit.py'), 'w', encoding='utf-8') as d:
+            d.write(skript)
+        anfang = time.monotonic()
+        lauf = subprocess.run(['bash', '-e', '-c', zeile.replace('timeout 90 ', 'timeout %s ' % grenze, 1)],
+                              cwd=ordner, capture_output=True, text=True)
+        return lauf.returncode, lauf.stdout, time.monotonic() - anfang
+
+    def test_erreichbarkeit_hoechstens_90_s(self):
+        # Nachtrag 59b: ein Skript, das hängt (hier 30 s statt 120 s, Grenze 2 s statt 90 s), wird
+        # abgebrochen; der Schritt ist grün mit Warnung und wartet nicht auf das Skript.
+        code, ausgabe, dauer = self.schritt('import time\ntime.sleep(30)\n', 2)
+        self.assertEqual(code, 0, 'grün')
+        self.assertIn('::warning::Erreichbarkeit nach 90 s abgebrochen (Exit 124), der Lauf geht weiter', ausgabe)
+        self.assertLess(dauer, 10, 'nach der Grenze abgebrochen, nicht erst nach 30 s')
+        self.assertGreaterEqual(dauer, 2)
+        # Ein Skript, das gleich fertig ist: keine Warnung.
+        code, ausgabe, _ = self.schritt('print("gemessen")\n', 2)
+        self.assertEqual((code, ausgabe), (0, 'gemessen\n'))
+
+    def test_einziges_oder_im_job_bauen(self):
+        # Das „|| echo“ der Messung darf sich nicht auf andere Schritte ausbreiten: Holen, Prüfen
+        # und Veröffentlichen scheitern weiter hart.
+        with open(os.path.join(os.path.dirname(__file__), '..', '.github', 'workflows', 'orte.yml'),
+                  encoding='utf-8') as d:
+            text = d.read()
+        bauen = text.split('\n  bauen:\n', 1)[1].split('\n  veroeffentlichen:\n', 1)[0]
+        zeilen = [z for z in bauen.splitlines() if '||' in z and not z.strip().startswith('#')]
+        self.assertEqual(len(zeilen), 1, zeilen)
+        self.assertIn('timeout 90 python3 tools/erreichbarkeit.py ||', zeilen[0])
 
 
 class Kennung(unittest.TestCase):
