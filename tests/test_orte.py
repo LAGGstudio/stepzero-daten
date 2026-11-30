@@ -1051,8 +1051,10 @@ class LandFuerLand(unittest.TestCase):
                     geofabrik.QUELLEN, geofabrik.time.sleep)
         self.pausen = []
         geofabrik.time.sleep = self.pausen.append
-        self.stderr = sys.stderr
-        sys.stderr = io.StringIO()
+        # Auch stdout: geofabrik.holen schreibt „de: Auszug (GWDG-Spiegel) …“; im Protokoll des
+        # echten Laufs 46481197652 stand das vor den echten Zeilen und sah aus wie ein Rückfall.
+        self.stderr, self.stdout = sys.stderr, sys.stdout
+        sys.stderr, sys.stdout = io.StringIO(), io.StringIO()
         hole_orte.genutzt.clear()
         _Pages.dateien, _Pages.anfragen = {}, []
         os.environ.pop('ORTE_QUELLEN_DATEI', None)
@@ -1061,7 +1063,7 @@ class LandFuerLand(unittest.TestCase):
         self.ziel = tempfile.mkdtemp()
 
     def tearDown(self):
-        sys.stderr = self.stderr
+        sys.stderr, sys.stdout = self.stderr, self.stdout
         (self.geofabrik.holen, self.geofabrik._einmal_laden, self.geofabrik.netz_diagnose, self.geofabrik.elemente,
          self.geofabrik.QUELLEN, self.geofabrik.time.sleep) = self.alt
         os.environ.pop('ORTE_QUELLEN_DATEI', None)
