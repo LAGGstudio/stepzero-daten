@@ -336,6 +336,12 @@ letzten. Seit dem 20.11.2026 deshalb:
   wann sie neu lädt, sie zeigt immer „Stand: …“); die 13 Tage liegen einen Tag
   unter dem Wächter im Link-Check der App (14 Tage). v2 entsteht für so ein
   Land wie gewohnt aus der behaltenen v1 plus foodsharing.
+- **Nie rückwärts** (seit Runde 59b, Marcels Punkt 3): Jeder Lauf holt vorab
+  die veröffentlichte v1 jedes Lands, das er neu holt (ein Abruf auf GitHub
+  Pages je Land). Liefert eine Quelle einen älteren Datenstand als sie, gilt
+  die Quelle als gescheitert, weiter zum Spiegel oder zum Behalten; gleicher
+  Stand gilt. Ohne veröffentlichte Datei (erste Veröffentlichung) kein
+  Vergleich. So bringt auch ein hängender Spiegel nie ältere Orte online.
 - **Jedes Land für sich** (Entscheidung 4): Ein gescheitertes Land hält die
   anderen nicht auf; erst wenn alle versucht sind, entscheidet sich der Lauf.
   Ein Auszug ohne Datenstand zählt wie ein gescheiterter (bis Runde 58 brach

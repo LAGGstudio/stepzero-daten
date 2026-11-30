@@ -15,6 +15,11 @@ daraus neu); die anderen Länder laufen weiter. Ein Land vom Spiegel oder
 behalten: eine Warnung (`::warning::`), der Lauf bleibt grün; Quelle je Land
 in stand.json.
 
+Seit Runde 59b (Marcels Punkt 3): nie rückwärts. Jeder Lauf liest vorab die
+veröffentlichte Datei v1 jedes Lands, das er holt; liefert eine Quelle einen
+älteren Datenstand als sie, gilt die Quelle als gescheitert (weiter zum
+Spiegel oder zum Behalten). Gleicher Stand gilt.
+
 Seit Runde 59b (Marcels Punkt 2): Nennt ORTE_NUR Länder (der Nachholer
 dienstags und donnerstags), holt der Lauf nur diese; die übrigen bleiben, v1
 und v2 Byte für Byte wie online ('unveraendert').
@@ -71,10 +76,12 @@ def nur_lesen(text, laender):
     return nur or list(laender)
 
 
-def holen(land):
+def holen(land, nicht_vor=None):
     """Der Auszug des Lands von der ersten Quelle, die ihn vollständig
     liefert (geofabrik.QUELLEN: Geofabrik, für DE danach der Spiegel der
-    GWDG); scheitern alle, geofabrik.Gescheitert der letzten Quelle."""
+    GWDG); scheitern alle, geofabrik.Gescheitert der letzten Quelle.
+    `nicht_vor` (Stand der veröffentlichten Datei, „2026-11-29“): ein älterer
+    Datenstand der Quelle zählt als gescheitert (Runde 59b, nie rückwärts)."""
     import geofabrik
     letzter = None
     for kuerzel, name, url in geofabrik.QUELLEN[land]:
@@ -84,6 +91,13 @@ def holen(land):
             print('%s: Quelle %s %s: %s' % (land, kuerzel, 'gesperrt' if fehler.sperre else 'gescheitert', fehler),
                   file=sys.stderr)
             letzter = fehler
+            continue
+        stand = ((roh.get('osm3s') or {}).get('timestamp_osm_base') or '')[:10]
+        if nicht_vor and re.fullmatch(r'\d{4}-\d{2}-\d{2}', stand) and stand < nicht_vor:
+            print('%s: Quelle %s gescheitert: Datenstand %s ist älter als der veröffentlichte (%s), nie rückwärts'
+                  % (land, kuerzel, stand, nicht_vor), file=sys.stderr)
+            letzter = geofabrik.Gescheitert('%s: Auszug von %s älter als veröffentlicht (%s < %s)'
+                                            % (land, name, stand, nicht_vor))
             continue
         genutzt[land] = kuerzel
         return roh
@@ -228,8 +242,13 @@ def main(heute=None):
                   % (land, alt['stand'], alter, len(alt.get('eintraege') or []),
                      '' if v2 is not None else '; v2 gibt es online nicht, sie entsteht aus v1'))
             continue
+        # Runde 59b: die veröffentlichte Datei vorab, für „nie rückwärts“ und das Behalten.
         try:
-            roh = holen(land)
+            vorher, vorher_fehler = behalten(land, basis, heute), None
+        except NichtBehalten as nein:
+            vorher, vorher_fehler = None, nein
+        try:
+            roh = holen(land, nicht_vor=vorher[1]['stand'] if vorher else None)
             daten, zusammengefuehrt = umwandeln(roh, land)
         except (Exception, SystemExit) as fehler:
             # Runde 59: Ein Land hält die anderen nicht mehr auf.
@@ -238,7 +257,9 @@ def main(heute=None):
                 traceback.print_exc()
             print('%s: kein Auszug (%s)' % (land, fehler), file=sys.stderr)
             try:
-                inhalt, alt, alter = behalten(land, basis, heute)
+                if vorher is None:
+                    raise vorher_fehler
+                inhalt, alt, alter = vorher
                 v2 = v2_behalten(land, basis) if alter > BEHALTEN_HOECHSTENS_TAGE else None
             except NichtBehalten as nein:
                 print('::error::%s: kein Auszug, und die veröffentlichte Datei ist nicht zu haben: %s; '

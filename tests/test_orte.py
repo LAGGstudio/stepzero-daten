@@ -1244,7 +1244,8 @@ class LandFuerLand(unittest.TestCase):
         self.assertIn('::warning::at: kein Auszug; die veröffentlichte Datei bleibt (Stand 2026-11-17, 13 Tage '
                       'alt, höchstens 13; 3 Einträge)', ausgabe)
         self.assertIn('Quellen: de geofabrik, at behalten, ch geofabrik', ausgabe)
-        self.assertEqual(_Pages.anfragen, [('/at.json', orte.USER_AGENT)])
+        # Seit Runde 59b je Land einmal die veröffentlichte v1 (nie rückwärts), DE und CH hier 404.
+        self.assertEqual(_Pages.anfragen, [(p, orte.USER_AGENT) for p in ('/de.json', '/at.json', '/ch.json')])
         daten = stand.berechnen(self.ziel, heute=self.HEUTE)
         self.assertEqual(daten['quelle'], {'de': 'geofabrik', 'at': 'behalten', 'ch': 'geofabrik'})
         self.assertEqual(daten['stand']['at'], '2026-11-17')
@@ -1284,7 +1285,7 @@ class LandFuerLand(unittest.TestCase):
         self.assertIn('::error::at: kein Auszug, und die veröffentlichte Datei ist zu alt (Stand 2026-11-16, 14 '
                       'Tage, höchstens 13); sie bleibt mit v1 und v2 wie online', ausgabe)
         self.assertIn('Quellen: de geofabrik, at zu_alt, ch geofabrik', ausgabe)
-        self.assertEqual([p for p, _ in _Pages.anfragen], ['/at.json', '/v2/at.json'])
+        self.assertEqual([p for p, _ in _Pages.anfragen], ['/de.json', '/at.json', '/v2/at.json', '/ch.json'])
         # v2: AT bleibt wie online, DE und CH entstehen neu; kein foodsharing-Abruf nötig (aus).
         zeilen = v2_bauen.bauen(self.ziel, {'foodsharing_aktiv': False}, quellen=self.quellen_lesen())
         self.assertIn('at: v2 bleibt Byte für Byte wie online (zu_alt)', zeilen)
@@ -1336,7 +1337,7 @@ class LandFuerLand(unittest.TestCase):
         self.auszuege(scheitern=('at',))
         self.assertIsNone(self.main()[0])
         self.assertEqual(self.quellen_lesen()['at'], 'behalten')
-        self.assertEqual([p for p, _ in _Pages.anfragen], ['/at.json'], 'v2 nicht geholt')
+        self.assertEqual([p for p, _ in _Pages.anfragen], ['/de.json', '/at.json', '/ch.json'], 'v2 nicht geholt')
         self.assertNotIn('at: v2 bleibt', '\n'.join(
             v2_bauen.bauen(self.ziel, {'foodsharing_aktiv': False}, quellen=self.quellen_lesen())))
 
@@ -1389,6 +1390,54 @@ class LandFuerLand(unittest.TestCase):
         self.assertIn('ch: kein Auszug (ch: ohne Datenstand', sys.stderr.getvalue())
         with open(os.path.join(self.ziel, 'ch.json'), 'rb') as d:
             self.assertEqual(d.read(), alt)
+
+    # --- Nie rückwärts (Runde 59b, Punkt 3) -------------------------------------------------
+
+    def staende(self, je_quelle):
+        """geofabrik.holen ersetzt: je (Land, Name der Quelle) ein Datenstand (Datum), oder
+        Gescheitert, wenn nicht genannt."""
+        aufrufe = []
+
+        def holen(land, url=None, name='Geofabrik'):
+            aufrufe.append((land, name))
+            if (land, name) not in je_quelle:
+                raise self.geofabrik.Gescheitert('%s: Auszug von %s nach 1 Versuchen nicht vollständig' % (land, name))
+            return self.frisch(2, stand=je_quelle[(land, name)], land=land)
+        self.geofabrik.holen = holen
+        return aufrufe
+
+    def test_nie_rueckwaerts_geofabrik_aelter_dann_spiegel(self):
+        self.veroeffentlichen('de', 3)  # Stand 2026-11-27
+        alle = {(l, 'Geofabrik'): datetime.date(2026, 11, 29) for l in ('at', 'ch')}
+        alle.update({('de', 'Geofabrik'): datetime.date(2026, 11, 25), ('de', 'GWDG-Spiegel'): datetime.date(2026, 11, 29)})
+        aufrufe = self.staende(alle)
+        code, ausgabe = self.main()
+        self.assertIsNone(code)
+        self.assertEqual(aufrufe[:2], [('de', 'Geofabrik'), ('de', 'GWDG-Spiegel')])
+        self.assertEqual(self.quellen_lesen()['de'], 'gwdg')
+        self.assertIn('de: Quelle geofabrik gescheitert: Datenstand 2026-11-25 ist älter als der veröffentlichte '
+                      '(2026-11-27), nie rückwärts', sys.stderr.getvalue())
+        with open(os.path.join(self.ziel, 'de.json'), encoding='utf-8') as d:
+            self.assertEqual(json.load(d)['stand'], '2026-11-29')
+
+    def test_nie_rueckwaerts_beide_aelter_dann_behalten(self):
+        alt = self.veroeffentlichen('de', 3)
+        self.staende({('de', 'Geofabrik'): datetime.date(2026, 11, 25), ('de', 'GWDG-Spiegel'): datetime.date(2026, 11, 26),
+                      ('at', 'Geofabrik'): datetime.date(2026, 11, 29), ('ch', 'Geofabrik'): datetime.date(2026, 11, 29)})
+        code, ausgabe = self.main()
+        self.assertIsNone(code)
+        self.assertEqual(self.quellen_lesen()['de'], 'behalten')
+        with open(os.path.join(self.ziel, 'de.json'), 'rb') as d:
+            self.assertEqual(d.read(), alt, 'die neuere veröffentlichte Datei bleibt')
+
+    def test_gleicher_stand_gilt_und_ohne_veroeffentlichte_kein_vergleich(self):
+        self.veroeffentlichen('at', 1)  # Stand 2026-11-29
+        self.staende({('de', 'Geofabrik'): datetime.date(2020, 1, 1), ('at', 'Geofabrik'): datetime.date(2026, 11, 29),
+                      ('ch', 'Geofabrik'): datetime.date(2026, 11, 29)})
+        code, ausgabe = self.main()
+        self.assertIsNone(code)
+        self.assertEqual(self.quellen_lesen(), {'de': 'geofabrik', 'at': 'geofabrik', 'ch': 'geofabrik'},
+                         'AT: gleicher Stand gilt; DE: nichts veröffentlicht (404), also kein Vergleich')
 
     # --- Nachholen (Runde 59b, Punkt 2) -----------------------------------------------------
 
@@ -1468,7 +1517,8 @@ class LandFuerLand(unittest.TestCase):
             json.dump({'de': 'gwdg', 'at': 'geofabrik'}, d)
         self.assertEqual(stand.quelle_aus(self.quellen), {'de': 'gwdg', 'at': 'geofabrik', 'ch': '?'})
         self.assertIsNone(stand.quelle_aus(self.quellen + '.fehlt'))
-        self.assertEqual(_Pages.anfragen, [], 'kein Abruf der veröffentlichten Dateien')
+        self.assertEqual([p for p, _ in _Pages.anfragen], ['/de.json', '/at.json', '/ch.json'],
+                         'je Land einmal die veröffentlichte v1 (Runde 59b, nie rückwärts), keine v2')
 
 
 class Kennung(unittest.TestCase):
