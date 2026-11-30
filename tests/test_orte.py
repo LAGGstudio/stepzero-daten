@@ -1081,6 +1081,7 @@ class LandFuerLand(unittest.TestCase):
         hole_orte.genutzt.clear()
         _Pages.dateien, _Pages.anfragen = {}, []
         os.environ.pop('ORTE_QUELLEN_DATEI', None)
+        os.environ.pop('ORTE_NUR', None)
         os.environ['ORTE_VEROEFFENTLICHT'] = self.pages
         self.quellen = os.path.join(tempfile.mkdtemp(), 'quellen.json')
         self.ziel = tempfile.mkdtemp()
@@ -1090,6 +1091,7 @@ class LandFuerLand(unittest.TestCase):
         (self.geofabrik.holen, self.geofabrik._einmal_laden, self.geofabrik.netz_diagnose, self.geofabrik.elemente,
          self.geofabrik.QUELLEN, self.geofabrik.time.sleep) = self.alt
         os.environ.pop('ORTE_QUELLEN_DATEI', None)
+        os.environ.pop('ORTE_NUR', None)
         os.environ['ORTE_VEROEFFENTLICHT'] = KEIN_PAGES
 
     MITTE = {'de': (50.93759, 6.96016), 'at': (48.20817, 16.37382), 'ch': (47.37689, 8.54169)}
@@ -1388,6 +1390,58 @@ class LandFuerLand(unittest.TestCase):
         with open(os.path.join(self.ziel, 'ch.json'), 'rb') as d:
             self.assertEqual(d.read(), alt)
 
+    # --- Nachholen (Runde 59b, Punkt 2) -----------------------------------------------------
+
+    def test_nachholen_holt_nur_at_de_und_ch_bleiben_wie_online(self):
+        import stand, v2_bauen
+        de1, de2 = self.veroeffentlichen('de', 2, v2=True)
+        ch1, ch2 = self.veroeffentlichen('ch', 2, v2=True)
+        aufrufe = self.auszuege()
+        os.environ['ORTE_NUR'] = 'at'
+        code, ausgabe = self.main()
+        self.assertIsNone(code)
+        self.assertEqual(aufrufe, [('at', 'Geofabrik')], 'kein zweiter Download von DE')
+        self.assertIn('Nachholen: nur at neu, die anderen bleiben wie online', ausgabe)
+        for land, (v1, v2) in (('de', (de1, de2)), ('ch', (ch1, ch2))):
+            with open(os.path.join(self.ziel, land + '.json'), 'rb') as d:
+                self.assertEqual(d.read(), v1, land)
+            with open(os.path.join(self.ziel, 'v2', land + '.json'), 'rb') as d:
+                self.assertEqual(d.read(), v2, land)
+        self.assertEqual(self.quellen_lesen(), {'de': 'unveraendert', 'at': 'geofabrik', 'ch': 'unveraendert'})
+        zeilen = v2_bauen.bauen(self.ziel, {'foodsharing_aktiv': False}, quellen=self.quellen_lesen())
+        self.assertIn('de: v2 bleibt Byte für Byte wie online (unveraendert)', zeilen)
+        with open(os.path.join(self.ziel, 'v2', 'de.json'), 'rb') as d:
+            self.assertEqual(d.read(), de2, 'v2_bauen ließ DE stehen')
+        with open(os.path.join(self.ziel, 'v2', 'at.json'), encoding='utf-8') as d:
+            self.assertEqual(json.load(d)['stand'], '2026-11-29')
+        # stand.json: DE und CH behalten die Quelle des letzten Laufs; kein Rückfall in diesem Lauf.
+        vorher = os.path.join(tempfile.mkdtemp(), 'stand.json')
+        with open(vorher, 'w', encoding='utf-8') as d:
+            json.dump({'lauf': '2026-11-30', 'quelle': {'de': 'gwdg', 'at': 'behalten', 'ch': 'geofabrik'}}, d)
+        daten = stand.berechnen(self.ziel, heute=self.HEUTE, vorher=vorher)
+        self.assertEqual(daten['quelle'], {'de': 'gwdg', 'at': 'geofabrik', 'ch': 'geofabrik'})
+        self.assertEqual(daten['stand'], {'de': '2026-11-28', 'at': '2026-11-29', 'ch': '2026-11-28'})
+        lauf = stand.quelle_aus(self.quellen)
+        self.assertEqual(stand.rueckfall(daten, lauf), '', 'DE kam diesmal nicht vom Spiegel')
+        self.assertEqual(stand.zu_alt(daten, lauf), '')
+
+    def test_nachholen_unveraendertes_land_nicht_zu_haben_nichts_veroeffentlicht(self):
+        self.veroeffentlichen('ch', 2, v2=True)
+        aufrufe = self.auszuege()
+        os.environ['ORTE_NUR'] = 'at'
+        code, ausgabe = self.main()
+        self.assertNotIn(code, (0, None))
+        self.assertEqual(aufrufe, [('at', 'Geofabrik')])
+        self.assertIn('::error::de: soll unverändert bleiben, aber die veröffentlichte Datei ist nicht zu haben', ausgabe)
+        self.assertFalse(os.path.exists(self.quellen))
+
+    def test_nur_lesen(self):
+        self.assertEqual(hole_orte.nur_lesen('', orte.LAENDER), ['de', 'at', 'ch'])
+        self.assertEqual(hole_orte.nur_lesen(None, orte.LAENDER), ['de', 'at', 'ch'])
+        self.assertEqual(hole_orte.nur_lesen('at, ch', orte.LAENDER), ['at', 'ch'])
+        with self.assertRaises(SystemExit):
+            hole_orte.nur_lesen('at,fr', orte.LAENDER)
+
     def test_spiegel_meldet_warnung(self):
         self.spiegel_server()
         self.geofabrik.QUELLEN = dict(self.geofabrik.QUELLEN, at=(), ch=())
@@ -1510,16 +1564,31 @@ class Nachholen(unittest.TestCase):
                             inhalt)
         self.assertIn('nicht lesbar', sys.stderr.getvalue())
 
-    def vorab(self, plan, lauf):
-        """Führt den Schritt „Seit Montag schon grün?“ aus orte.yml mit bash aus,
-        gegen eine stand.json mit dem gegebenen Laufdatum."""
+    def test_behaltene_laender_werden_nachgeholt(self):
+        # Runde 59b, Punkt 2: Montag grün, aber AT behalten → Dienstag und Donnerstag holen nur AT.
+        donnerstag = datetime.date(2026, 11, 26)
+        for quelle, erwartet in (({'de': 'gwdg', 'at': 'behalten', 'ch': 'geofabrik'}, (True, ['at'])),
+                                 ({'de': 'geofabrik', 'at': 'zu_alt', 'ch': 'behalten'}, (True, ['at', 'ch'])),
+                                 ({'de': 'gwdg', 'at': 'geofabrik', 'ch': 'geofabrik'}, (False, [])),
+                                 ('geofabrik', (False, []))):
+            pfad = self.stand({'lauf': '2026-11-23', 'quelle': quelle})
+            for tag in (self.DIENSTAG, donnerstag):
+                self.assertEqual(self.nachholen.entscheiden(pfad, tag), erwartet, (quelle, tag))
+        # Seit Montag kein Lauf grün (lauf vom Sonntag): alle Länder, auch wenn AT behalten war.
+        pfad = self.stand({'lauf': '2026-11-22', 'quelle': {'de': 'geofabrik', 'at': 'behalten', 'ch': 'geofabrik'}})
+        self.assertEqual(self.nachholen.entscheiden(pfad, donnerstag), (True, []))
+        self.assertEqual(self.nachholen.entscheiden(self.stand(None), donnerstag), (True, []))
+
+    def vorab(self, plan, lauf, quelle=None):
+        """Führt den Schritt „Seit Montag schon grün, etwas behalten?“ aus orte.yml mit bash aus,
+        gegen eine stand.json mit dem gegebenen Laufdatum (und Quellen); gibt die Ausgabe zurück."""
         import re, subprocess
         with open(os.path.join(os.path.dirname(__file__), '..', '.github', 'workflows', 'orte.yml'),
                   encoding='utf-8') as d:
             text = d.read()
         block = text.split('        id: pruefen\n', 1)[1].split('        run: |\n', 1)[1].split('\n\n', 1)[0]
         skript = '\n'.join(z[10:] for z in block.splitlines())
-        pfad = self.stand({'lauf': lauf.isoformat()})
+        pfad = self.stand(dict({'lauf': lauf.isoformat()}, **({'quelle': quelle} if quelle else {})))
         self.assertIn(' stand.json ', skript)
         skript = skript.replace(' stand.json ', ' "%s" ' % pfad)
         self.assertNotIn('${{', skript)
@@ -1534,16 +1603,25 @@ class Nachholen(unittest.TestCase):
 
     def test_dienstag_seit_montag_gruen_ohne_abruf(self):
         heute = datetime.datetime.now(datetime.timezone.utc).date()
-        self.assertEqual(self.vorab('23 3 * * 2', heute), 'noetig=false')
+        for plan in ('23 3 * * 2', '23 3 * * 4'):
+            self.assertEqual(self.vorab(plan, heute), 'noetig=false\nnur=', plan)
 
     def test_dienstag_ohne_gruenen_lauf_seit_montag_arbeitet(self):
         heute = datetime.datetime.now(datetime.timezone.utc).date()
-        self.assertEqual(self.vorab('23 3 * * 2', heute - datetime.timedelta(days=9)), 'noetig=true')
+        for plan in ('23 3 * * 2', '23 3 * * 4'):
+            self.assertEqual(self.vorab(plan, heute - datetime.timedelta(days=9)), 'noetig=true\nnur=', plan)
+
+    def test_dienstag_und_donnerstag_holen_nur_behaltene(self):
+        heute = datetime.datetime.now(datetime.timezone.utc).date()
+        quelle = {'de': 'gwdg', 'at': 'behalten', 'ch': 'zu_alt'}
+        for plan in ('23 3 * * 2', '23 3 * * 4'):
+            self.assertEqual(self.vorab(plan, heute, quelle), 'noetig=true\nnur=at,ch', plan)
 
     def test_montag_und_von_hand_arbeiten_immer(self):
         heute = datetime.datetime.now(datetime.timezone.utc).date()
-        self.assertEqual(self.vorab('23 3 * * 1', heute), 'noetig=true')
-        self.assertEqual(self.vorab('', heute), 'noetig=true', 'workflow_dispatch hat keinen Plan')
+        quelle = {'de': 'gwdg', 'at': 'behalten', 'ch': 'zu_alt'}
+        self.assertEqual(self.vorab('23 3 * * 1', heute, quelle), 'noetig=true\nnur=', 'Montag holt alle')
+        self.assertEqual(self.vorab('', heute, quelle), 'noetig=true\nnur=', 'workflow_dispatch hat keinen Plan')
 
 
 class Stand(unittest.TestCase):
@@ -1608,6 +1686,21 @@ class Stand(unittest.TestCase):
             self.assertTrue(zeilen[0].startswith('stand={'))
             self.assertEqual(json.loads(zeilen[0][6:])['quelle'], inhalt)
             self.assertEqual(zeilen[1:], [rueckfall, alt])
+        # Runde 59b: Nachholer, DE unverändert (kam zuletzt vom Spiegel): stand.json nennt gwdg,
+        # aber dieser Lauf hatte keinen Rückfall.
+        vorher = os.path.join(ordner, 'stand_vorher.json')
+        with open(vorher, 'w', encoding='utf-8') as d:
+            json.dump({'lauf': '2026-11-30', 'quelle': {'de': 'gwdg', 'at': 'behalten', 'ch': 'geofabrik'}}, d)
+        with open(quellen, 'w', encoding='utf-8') as d:
+            json.dump({'de': 'unveraendert', 'at': 'geofabrik', 'ch': 'unveraendert'}, d)
+        lauf = subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), '..', 'tools', 'stand.py'),
+                               ordner], capture_output=True, text=True,
+                              env=dict(os.environ, ORTE_QUELLEN_DATEI=quellen, ORTE_STAND_VORHER=vorher,
+                                       PYTHONDONTWRITEBYTECODE='1'))
+        self.assertEqual(lauf.returncode, 0, lauf.stderr)
+        zeilen = lauf.stdout.splitlines()
+        self.assertEqual(json.loads(zeilen[0][6:])['quelle'], {'de': 'gwdg', 'at': 'geofabrik', 'ch': 'geofabrik'})
+        self.assertEqual(zeilen[1:], ['rueckfall=', 'zu_alt='])
 
 
 class Workflow(unittest.TestCase):
@@ -1671,7 +1764,15 @@ class Workflow(unittest.TestCase):
         vorab = self.job('vorab')
         self.assertIn('noetig: ${{ steps.pruefen.outputs.noetig }}', vorab)
         self.assertIn('PLAN: ${{ github.event.schedule }}', vorab)
-        self.assertIn('if [ "$PLAN" = \'23 3 * * 2\' ]; then', vorab)
+        self.assertIn('if [ "$PLAN" = \'23 3 * * 2\' ] || [ "$PLAN" = \'23 3 * * 4\' ]; then', vorab)
+        # Runde 59b: Donnerstag, und nur die behaltenen Länder.
+        self.assertIn("- cron: '23 3 * * 4'", self.text)
+        self.assertIn('nur: ${{ steps.pruefen.outputs.nur }}', vorab)
+        holen = self.job('bauen')
+        holen = holen[holen.index('- name: Orte holen'):holen.index('hole_orte.py ausgabe')]
+        self.assertIn('ORTE_NUR: ${{ needs.vorab.outputs.nur }}', holen)
+        stand = self.job('bauen').split('- name: Stand für stand.json', 1)[1].split('- name:', 1)[0]
+        self.assertIn('ORTE_STAND_VORHER: stand.json', stand)
         self.assertIn('tools/nachholen.py', vorab)
         bauen = self.job('bauen')
         self.assertIn('needs: vorab', bauen)

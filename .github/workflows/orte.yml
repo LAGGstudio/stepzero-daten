@@ -6,9 +6,12 @@ on:
     # unter Last Läufe verzögert oder verwirft (seit dem 12.11.2026, vorher
     # 03:00).
     - cron: '23 3 * * 1'
-    # dienstags 03:23 UTC, 24 Stunden später (seit Runde 52): arbeitet nur,
-    # wenn seit dem letzten Montag kein Lauf grün war (seit Runde 58b; Job vorab).
+    # dienstags 03:23 UTC, 24 Stunden später (seit Runde 52), und seit Runde 59b
+    # donnerstags: arbeiten nur, wenn seit dem letzten Montag kein Lauf grün war
+    # (dann alle Länder) oder der letzte Lauf ein Land behalten hat (dann nur
+    # dieses; Job vorab, tools/nachholen.py).
     - cron: '23 3 * * 2'
+    - cron: '23 3 * * 4'
   workflow_dispatch:
     inputs:
       fehlerprobe:
@@ -27,9 +30,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Der Dienstagslauf fragt erst, ob es etwas nachzuholen gibt; jeder andere
-  # Lauf (Montag, von Hand) arbeitet immer. Ohne Bedarf werden alle weiteren
-  # Jobs übersprungen, der Lauf ist grün.
+  # Der Dienstags- und der Donnerstagslauf fragen erst, ob es etwas
+  # nachzuholen gibt (und welche Länder); jeder andere Lauf (Montag, von Hand)
+  # holt immer alle. Ohne Bedarf werden alle weiteren Jobs übersprungen, der
+  # Lauf ist grün.
   vorab:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -37,17 +41,20 @@ jobs:
       contents: read
     outputs:
       noetig: ${{ steps.pruefen.outputs.noetig }}
+      # Runde 59b: leer = alle Länder, sonst nur diese („at,ch“).
+      nur: ${{ steps.pruefen.outputs.nur }}
     steps:
       - uses: actions/checkout@v7
-      - name: Seit Montag schon grün? (stand.json)
+      - name: Seit Montag schon grün, etwas behalten? (stand.json)
         id: pruefen
         env:
           PLAN: ${{ github.event.schedule }}
         run: |
-          if [ "$PLAN" = '23 3 * * 2' ]; then
+          if [ "$PLAN" = '23 3 * * 2' ] || [ "$PLAN" = '23 3 * * 4' ]; then
             python3 tools/nachholen.py stand.json >> "$GITHUB_OUTPUT"
           else
             echo "noetig=true" >> "$GITHUB_OUTPUT"
+            echo "nur=" >> "$GITHUB_OUTPUT"
           fi
 
   bauen:
@@ -88,6 +95,8 @@ jobs:
           # Woher jedes Land kam (geofabrik, gwdg, behalten), für stand.json.
           ORTE_QUELLEN_DATEI: ${{ runner.temp }}/quellen.json
           ORTE_VEROEFFENTLICHT: "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}"
+          # Runde 59b: vom Nachholer nur die behaltenen Länder, sonst leer (alle).
+          ORTE_NUR: ${{ needs.vorab.outputs.nur }}
         run: python3 tools/hole_orte.py ausgabe
       - name: Prüfen gegen die veröffentlichte Fassung
         run: python3 tools/pruefe_orte.py ausgabe "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}"
@@ -104,6 +113,8 @@ jobs:
         id: stand
         env:
           ORTE_QUELLEN_DATEI: ${{ runner.temp }}/quellen.json
+          # Runde 59b: Quelle der unverändert gebliebenen Länder aus der letzten stand.json.
+          ORTE_STAND_VORHER: stand.json
         run: python3 tools/stand.py ausgabe >> "$GITHUB_OUTPUT"
       - name: Übersichtsseite
         run: python3 tools/seite_bauen.py ausgabe

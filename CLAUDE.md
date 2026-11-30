@@ -32,7 +32,9 @@ Ablauf, Arten, Etiketten und Prüfungen stehen im README.
   ist (`BEHALTEN_HOECHSTENS_TAGE`); älter: Sie bleibt trotzdem, v1 und v2 wie
   online (`zu_alt`), die frischen Länder werden veröffentlicht, danach ist der
   Lauf rot (Runde 59b). Nichts veröffentlicht wird nur, wenn die
-  veröffentlichte Datei eines Lands nicht zu holen ist. Jedes Land für sich; Spiegel oder Behalten heißt grün mit
+  veröffentlichte Datei eines Lands nicht zu holen ist. Der Nachholer
+  (dienstags, donnerstags) holt nach einem Behalten nur die behaltenen Länder,
+  die anderen bleiben Byte für Byte (`ORTE_NUR`). Jedes Land für sich; Spiegel oder Behalten heißt grün mit
   Warnung und Kommentar im Issue `lauf-gescheitert`, `stand.json` nennt die
   Quelle je Land. Kein Rückfall auf Overpass (seit Runde 54, der Server lieferte
   Monate alte Daten). README, „Wiederholung, Sperre und Rückfall“. Vor einem

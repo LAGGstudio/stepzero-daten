@@ -15,6 +15,10 @@ daraus neu); die anderen Länder laufen weiter. Ein Land vom Spiegel oder
 behalten: eine Warnung (`::warning::`), der Lauf bleibt grün; Quelle je Land
 in stand.json.
 
+Seit Runde 59b (Marcels Punkt 2): Nennt ORTE_NUR Länder (der Nachholer
+dienstags und donnerstags), holt der Lauf nur diese; die übrigen bleiben, v1
+und v2 Byte für Byte wie online ('unveraendert').
+
 Seit Runde 59b (Marcels Punkt 1, 30.11.2026): Ist die veröffentlichte Datei
 älter, bleibt das Land trotzdem, v1 und v2 Byte für Byte wie online
 ('zu_alt'); die frischen Länder werden veröffentlicht, und erst danach macht
@@ -32,9 +36,11 @@ from orte import ART_NAMEN, LAENDER, LIZENZ, USER_AGENT, doppelte_zusammenfuehre
 
 # Woher jedes Land in diesem Lauf kam, für das Protokoll und stand.json:
 # 'geofabrik', 'gwdg' (Spiegel, nur DE), 'behalten' (die veröffentlichte
-# Datei blieb; seit Runde 59) oder 'zu_alt' (blieb, obwohl älter als
-# BEHALTEN_HOECHSTENS_TAGE, v1 und v2 wie online; seit Runde 59b). Bis
-# Runde 54 auch 'overpass (<Server>)'.
+# Datei blieb; seit Runde 59), 'zu_alt' (blieb, obwohl älter als
+# BEHALTEN_HOECHSTENS_TAGE, v1 und v2 wie online; seit Runde 59b) oder
+# 'unveraendert' (der Nachholer holte es nicht, v1 und v2 wie online; seit
+# Runde 59b, stand.py setzt dafür die Quelle aus der letzten stand.json).
+# Bis Runde 54 auch 'overpass (<Server>)'.
 genutzt = {}
 
 # Runde 59, Marcels Entscheidung (30.11.2026): Eine veröffentlichte Datei
@@ -53,6 +59,16 @@ class NichtBehalten(Exception):
     """Die veröffentlichte Datei eines Lands ist nicht zu haben (nicht da,
     nicht lesbar, ohne Stand): das Land ist gescheitert, und nichts darf
     veröffentlicht werden (es fehlte sonst online)."""
+
+
+def nur_lesen(text, laender):
+    """ORTE_NUR („at,ch“, vom Nachholer, Runde 59b) → die Länder, die neu geholt
+    werden; leer heißt alle. Unbekannte Länder: SystemExit."""
+    nur = [teil.strip() for teil in (text or '').split(',') if teil.strip()]
+    falsch = [land for land in nur if land not in laender]
+    if falsch:
+        raise SystemExit('ORTE_NUR nennt unbekannte Länder: %s' % ', '.join(falsch))
+    return nur or list(laender)
 
 
 def holen(land):
@@ -185,9 +201,33 @@ def main(heute=None):
     heute = heute or datetime.datetime.now(datetime.timezone.utc).date()
     basis = os.environ.get('ORTE_VEROEFFENTLICHT') or VEROEFFENTLICHT
     os.makedirs(ziel, exist_ok=True)
+    zu_holen = nur_lesen(os.environ.get('ORTE_NUR'), laender)
+    if len(zu_holen) < len(laender):
+        print('Nachholen: nur %s neu, die anderen bleiben wie online' % ', '.join(zu_holen))
     gescheitert = []
     for land in laender:
         anfang = time.time()
+        if land not in zu_holen:
+            # Runde 59b: v1 und v2 Byte für Byte wie online, kein Download.
+            try:
+                inhalt, alt, alter = behalten(land, basis, heute)
+                v2 = v2_behalten(land, basis)
+            except NichtBehalten as nein:
+                print('::error::%s: soll unverändert bleiben, aber die veröffentlichte Datei ist nicht zu haben: %s; '
+                      'nichts wird veröffentlicht' % (land, nein))
+                gescheitert.append(land)
+                continue
+            with open(os.path.join(ziel, land + '.json'), 'wb') as f:
+                f.write(inhalt)
+            if v2 is not None:
+                os.makedirs(os.path.join(ziel, 'v2'), exist_ok=True)
+                with open(os.path.join(ziel, 'v2', land + '.json'), 'wb') as f:
+                    f.write(v2)
+            genutzt[land] = 'unveraendert'
+            print('%s: unverändert wie online (Stand %s, %d Tage, %d Einträge%s)'
+                  % (land, alt['stand'], alter, len(alt.get('eintraege') or []),
+                     '' if v2 is not None else '; v2 gibt es online nicht, sie entsteht aus v1'))
+            continue
         try:
             roh = holen(land)
             daten, zusammengefuehrt = umwandeln(roh, land)

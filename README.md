@@ -257,7 +257,7 @@ Pipeline immer.
   to the user who last modified the cron syntax in the workflow file.“
   (Events-Seite) bzw. „… sent to the user who initially created the
   workflow.“ ([Notifications for workflow runs](https://docs.github.com/en/actions/concepts/workflows-and-actions/notifications-for-workflow-runs));
-  die Cron-Zeile änderte zuletzt moonblazer420 (12.11.2026).
+  die Cron-Zeilen änderte zuletzt moonblazer420 (30.11.2026, Runde 59b: Donnerstag dazu).
 
 Lokal: `python3 -m unittest discover -s tests`, `python3 tools/hole_orte.py`,
 `python3 tools/pruefe_orte.py ausgabe [vorher]`, `python3 tools/v2_bauen.py ausgabe`
@@ -372,11 +372,20 @@ letzten. Seit dem 20.11.2026 deshalb:
   `noetig=true`. Bis Runde 58b arbeitete er nur, wenn ein veröffentlichter
   Stand älter als 7 Tage war: Am 24.11.2026 lief er darum nicht, obwohl der
   Montag gescheitert war (grün zuletzt am 20.11. mit Stand 19.11., 5 Tage).
+- **Nachholen nach Behalten** (seit Runde 59b, Marcels Punkt 2): Der Nachholer
+  läuft dienstags und donnerstags (03:23 UTC). Er arbeitet auch, wenn der
+  letzte Lauf ein Land behalten hat (`quelle` in `stand.json` `behalten` oder
+  `zu_alt`), und holt dann nur diese Länder (`nur=at,ch` aus
+  `tools/nachholen.py`, an `hole_orte.py` als `ORTE_NUR`). Die übrigen bleiben
+  v1 und v2 Byte für Byte, wie sie online sind (`unveraendert`, kein zweiter
+  Download von DE, wenn DE frisch ist); `stand.json` übernimmt für sie die
+  Quelle aus der letzten `stand.json`, und ein Rückfall zählt nur, was der Lauf
+  selbst geholt hat. War seit Montag kein Lauf grün, holt er alle Länder.
 
 Ein zweiter Server für AT und CH fehlt: `download.openstreetmap.fr` schließt
 sich selbst aus (`robots.txt`: „Disallow: /“, am 20.11.2026 gelesen), der
-Spiegel der GWDG führt nur DE. Ein Dienstagslauf holt nach einem Montag, der
-ein Land behalten hat, nicht nach (der Montag war grün).
+Spiegel der GWDG führt nur DE (Recherche zu AT und CH: App-Repo,
+`docs/claude/recherche-quellen-at-ch.md`).
 
 ### Sorgsam laden (Geofabrik, „Download responsibly!“)
 
