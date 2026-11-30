@@ -3,7 +3,12 @@
 Einträge je Land. Sie ist zugleich Aktivität im öffentlichen Repo, ohne die
 GitHub zeitgesteuerte Läufe nach 60 Tagen abschaltet (README, „Wächter“).
 
-  python3 tools/stand.py ausgabe            # Zeile `stand=…` für $GITHUB_OUTPUT
+Seit Runde 59 steht `quelle` je Land da ({"de": "gwdg", "at": "behalten", …}):
+`geofabrik`, `gwdg` (Spiegel, nur DE) oder `behalten` (die veröffentlichte
+Datei blieb, ihr Stand steht unter `stand`). Bis Runde 58 war `quelle` ein
+Text („geofabrik“ oder „de: …, at: …“).
+
+  python3 tools/stand.py ausgabe            # Zeilen `stand=…` und `rueckfall=…` für $GITHUB_OUTPUT
   STAND='…' python3 tools/stand.py --schreiben stand.json
   python3 tools/stand.py --kurz stand.json  # eine Zeile für die Commit-Nachricht
 """
@@ -12,24 +17,23 @@ import datetime, json, os, sys
 sys.path.insert(0, os.path.dirname(__file__))
 from orte import LAENDER  # noqa: E402
 
+# Die Quelle, die keinen Rückfall bedeutet.
+REGEL = 'geofabrik'
+
 
 def quelle_aus(pfad):
-    """Die Quelle des Laufs aus der Datei, die tools/hole_orte.py schreibt
-    (ORTE_QUELLEN_DATEI, je Land): kamen alle Länder von derselben, ihr Name,
-    sonst je Land („de: …, at: geofabrik, ch: geofabrik“; bis Runde 54 kam so
-    ein Land auch von Overpass). Ohne Datei None."""
+    """Die Quelle je Land aus der Datei, die tools/hole_orte.py schreibt
+    (ORTE_QUELLEN_DATEI): {land: kürzel}, ein fehlendes Land als '?'. Ohne
+    Datei None."""
     if not pfad or not os.path.exists(pfad):
         return None
     with open(pfad, encoding='utf-8') as d:
         je_land = json.load(d)
-    namen = [je_land.get(land, '?') for land in LAENDER]
-    if len(set(namen)) == 1:
-        return namen[0]
-    return ', '.join('%s: %s' % (land, name) for land, name in zip(LAENDER, namen))
+    return {land: je_land.get(land, '?') for land in LAENDER}
 
 
 def berechnen(ordner, heute=None, quelle=None):
-    quelle = quelle or quelle_aus(os.environ.get('ORTE_QUELLEN_DATEI'))
+    quelle = quelle or quelle_aus(os.environ.get('ORTE_QUELLEN_DATEI')) or {land: '?' for land in LAENDER}
     stand, eintraege = {}, {}
     for land in LAENDER:
         with open(os.path.join(ordner, land + '.json'), encoding='utf-8') as d:
@@ -38,10 +42,20 @@ def berechnen(ordner, heute=None, quelle=None):
         eintraege[land] = len(daten['eintraege'])
     return {
         'lauf': (heute or datetime.datetime.now(datetime.timezone.utc).date()).isoformat(),
-        'quelle': quelle or 'geofabrik',
+        'quelle': quelle,
         'stand': stand,
         'eintraege': eintraege,
     }
+
+
+def rueckfall(daten):
+    """Ein Text für den Workflow (Job `rueckfall`), wenn ein Land nicht von
+    Geofabrik kam, sonst ''."""
+    quelle = daten['quelle']
+    if not isinstance(quelle, dict) or all(quelle.get(land) == REGEL for land in LAENDER):
+        return ''
+    return '; '.join('%s: %s (Stand %s)' % (land.upper(), quelle.get(land, '?'), daten['stand'][land])
+                     for land in LAENDER)
 
 
 def schreiben(daten, pfad):
@@ -51,7 +65,10 @@ def schreiben(daten, pfad):
 
 
 def kurz(daten):
-    return ', '.join('%s %s (%d)' % (l.upper(), daten['stand'][l], daten['eintraege'][l]) for l in LAENDER)
+    """„DE 2026-11-29 (17050, gwdg), AT …“: die Quelle nur, wenn es nicht Geofabrik war."""
+    quelle = daten.get('quelle') if isinstance(daten.get('quelle'), dict) else {}
+    return ', '.join('%s %s (%d%s)' % (l.upper(), daten['stand'][l], daten['eintraege'][l],
+                                       '' if quelle.get(l, REGEL) == REGEL else ', ' + quelle[l]) for l in LAENDER)
 
 
 def main():
@@ -62,7 +79,9 @@ def main():
             print(kurz(json.load(d)))
     else:
         ordner = sys.argv[1] if len(sys.argv) > 1 else 'ausgabe'
-        print('stand=' + json.dumps(berechnen(ordner), ensure_ascii=False, separators=(',', ':')))
+        daten = berechnen(ordner)
+        print('stand=' + json.dumps(daten, ensure_ascii=False, separators=(',', ':')))
+        print('rueckfall=' + rueckfall(daten))
 
 
 if __name__ == '__main__':

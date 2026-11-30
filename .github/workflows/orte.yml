@@ -54,12 +54,15 @@ jobs:
     needs: vorab
     if: ${{ needs.vorab.outputs.noetig == 'true' }}
     runs-on: ubuntu-24.04
-    # Obergrenze für den ganzen Job (seit dem 20.11.2026): je Land höchstens
-    # 30 min für den Auszug, dazu die laufenden Abrufe (README,
-    # „Wiederholung“; der Rückfall auf Overpass ist seit Runde 54 entfernt).
+    # Obergrenze für den ganzen Job (seit dem 20.11.2026): je Land und Quelle
+    # höchstens 30 min für den Auszug (DE seit Runde 59 mit zwei Quellen), dazu
+    # die laufenden Abrufe (README, „Wiederholung“).
     timeout-minutes: 240
     outputs:
       stand: ${{ steps.stand.outputs.stand }}
+      # Runde 59: leer, wenn alle Länder von Geofabrik kamen; sonst je Land
+      # Quelle und Stand (Spiegel oder behalten), für den Job rueckfall.
+      rueckfall: ${{ steps.stand.outputs.rueckfall }}
     steps:
       - name: Rote Probe (nur von Hand mit fehlerprobe)
         if: ${{ inputs.fehlerprobe }}
@@ -75,10 +78,14 @@ jobs:
       - name: pyosmium für den Geofabrik-Auszug
         # Die Version des letzten grünen Laufs (42780352071: osmium-4.3.2).
         run: python3 -m pip install 'osmium==4.3.*'
-      - name: Orte holen (Geofabrik-Auszug, ohne Rückfall)
+      # Runde 59: je Land für sich; DE von Geofabrik, sonst vom Spiegel der GWDG;
+      # AT und CH nur von Geofabrik. Kommt ein Land von keiner Quelle, bleibt seine
+      # veröffentlichte Datei, solange ihr Stand höchstens 13 Tage alt ist, sonst rot.
+      - name: Orte holen (Geofabrik, Spiegel der GWDG, sonst veröffentlichte Datei)
         env:
-          # Woher jedes Land kam (seit Runde 54 immer der Auszug), für stand.json.
+          # Woher jedes Land kam (geofabrik, gwdg, behalten), für stand.json.
           ORTE_QUELLEN_DATEI: ${{ runner.temp }}/quellen.json
+          ORTE_VEROEFFENTLICHT: "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}"
         run: python3 tools/hole_orte.py ausgabe
       - name: Prüfen gegen die veröffentlichte Fassung
         run: python3 tools/pruefe_orte.py ausgabe "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}"
@@ -135,10 +142,42 @@ jobs:
           git pull --rebase origin main
           git push origin HEAD:main
 
+  # Runde 59: Kam ein Land vom Spiegel oder blieb seine veröffentlichte Datei,
+  # ist der Lauf grün, aber nicht still: eine Warnung am Lauf und ein Kommentar
+  # im offenen Issue lauf-gescheitert (oder ein neues „Orte: Lauf mit Rückfall“).
+  rueckfall:
+    needs: [bauen, veroeffentlichen]
+    if: ${{ needs.bauen.outputs.rueckfall != '' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      LAUF: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      ANLASS: ${{ github.event_name }}
+      RUECKFALL: ${{ needs.bauen.outputs.rueckfall }}
+    steps:
+      - name: Warnung und Issue
+        run: |
+          echo "::warning::Lauf mit Rückfall: $RUECKFALL"
+          gh label create lauf-gescheitert --color B60205 --description 'Ein Lauf von orte.yml ist gescheitert' --force
+          text="Lauf mit Rückfall ($ANLASS, $(date -u +'%Y-%m-%d %H:%M') UTC): $LAUF
+
+          Quelle je Land: $RUECKFALL
+
+          Der Lauf ist grün und hat veröffentlicht (gwdg: Spiegel der GWDG statt Geofabrik; behalten: die zuletzt veröffentlichte Datei blieb, höchstens 13 Tage nach ihrem Stand)."
+          nummer=$(gh issue list --label lauf-gescheitert --state open --limit 1 --json number --jq '.[0].number // empty')
+          if [ -n "$nummer" ]; then
+            gh issue comment "$nummer" --body "$text"
+          else
+            gh issue create --title 'Orte: Lauf mit Rückfall' --label lauf-gescheitert --body "$text"
+          fi
+
   # Scheitert irgendein Job: ein Issue mit dem Label lauf-gescheitert, oder
   # ein Kommentar, wenn schon eins offen ist.
   melden:
-    needs: [vorab, bauen, veroeffentlichen, stand]
+    needs: [vorab, bauen, veroeffentlichen, stand, rueckfall]
     if: ${{ failure() }}
     runs-on: ubuntu-24.04
     permissions:

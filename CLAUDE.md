@@ -16,27 +16,35 @@ Ablauf, Arten, Etiketten und Prüfungen stehen im README.
   aus einer Datei lesen, nie hinter einer Pipe.
 - Keine Daten im Repo (`ausgabe/` steht in `.gitignore`); veröffentlicht wird
   nur über GitHub Actions (`.github/workflows/orte.yml`, Pages-Quelle „GitHub
-  Actions“). Handstart: `gh workflow run orte.yml -R LAGGstudio/stepzero-daten
-  -f quelle=geofabrik`; ein Handstart veröffentlicht für echte Nutzer, also
-  erst nach grünen Tests. Einzige Ausnahme im Repo: `stand.json`, die jeder
+  Actions“). Handstart: `gh workflow run orte.yml -R LAGGstudio/stepzero-daten`
+  (die Eingabe `quelle` gibt es seit Runde 54 nicht mehr); ein Handstart
+  veröffentlicht für echte Nutzer, also erst nach grünen Tests. Einzige Ausnahme im Repo: `stand.json`, die jeder
   erfolgreiche Lauf als `github-actions[bot]` auf `main` committet (vor eigenem
   Push `git pull`). Rote Probe des Wächters: `-f fehlerprobe=true`, dann das
   Issue mit dem Label `lauf-gescheitert` prüfen und schließen (README,
   „Wächter“).
-- Einzige Quelle ist der Geofabrik-Auszug (fünf Versuche mit wachsender
-  Pause, höchstens 30 Minuten je Land). Seit Runde 54 gibt es keinen Rückfall
-  auf Overpass mehr (Marcels Auftrag; der Server lieferte Monate alte Daten):
-  Scheitert ein Auszug, ist der Lauf rot, nichts wird veröffentlicht, online
-  bleibt der alte Stand, der Dienstagslauf holt nach. README, „Wiederholung
-  (ohne Rückfall)“. Vor einem neuen Server dessen Nutzungsregeln lesen
-  (`robots.txt`, OSM-Wiki), bevor ihn irgendein Abruf trifft.
+- Quellen (seit Runde 59, Marcels Entscheidungen vom 30.11.2026): je Land der
+  Geofabrik-Auszug, für DE danach der Spiegel der GWDG (`QUELLEN` in
+  `tools/geofabrik.py`); je Quelle fünf Versuche mit wachsender Pause, höchstens
+  30 Minuten. Verweigern alle IPv4-Adressen einer Quelle die Verbindung, gilt
+  das als Sperre: sofort weiter, ohne Pause. Kommt ein Land von keiner Quelle,
+  bleibt seine veröffentlichte Datei, solange ihr Stand höchstens 13 Tage alt
+  ist (`BEHALTEN_HOECHSTENS_TAGE`); sonst ist der Lauf rot, nichts wird
+  veröffentlicht. Jedes Land für sich; Spiegel oder Behalten heißt grün mit
+  Warnung und Kommentar im Issue `lauf-gescheitert`, `stand.json` nennt die
+  Quelle je Land. Kein Rückfall auf Overpass (seit Runde 54, der Server lieferte
+  Monate alte Daten). README, „Wiederholung, Sperre und Rückfall“. Vor einem
+  neuen Server dessen Nutzungsregeln lesen (`robots.txt`, OSM-Wiki), bevor ihn
+  irgendein Abruf trifft.
 - Sorgsam laden (Geofabrik, „Download responsibly!“, README): Was eine
   Wiederholung nicht heilt (401, 403, 429, zu wenig Platz, Schreibfehler),
   wird nicht wiederholt (ein 404 schon, am 21.11.2026 war er vorübergehend); je Land und Lauf höchstens zweimal die Länge des Auszugs. Jeder
   Abruf trägt `USER_AGENT` aus `tools/orte.py` (Projekt, Repo, Kontakt); kein
   Abruf ohne ihn. Den `.osm.pbf` lädt nur der Lauf auf GitHub, nie eine
   Sitzung von Claude (Geofabriks `robots.txt` sperrt `*.osm.pbf` für alle
-  User-Agents).
+  User-Agents; beim Spiegel der GWDG höchstens HEAD und die `.md5`).
+  Tests rufen nie GitHub Pages ab (`ORTE_VEROEFFENTLICHT` zeigt im Test auf
+  einen lokalen Port).
 - Ändert sich das Format der Dateien (Felder, Arten `k`), muss die App es
   lesen können: unbekannte Arten übergeht sie, fehlende Pflichtfelder machen
   die Datei für sie kaputt; die App verwirft außerdem neue Dateien mit weniger

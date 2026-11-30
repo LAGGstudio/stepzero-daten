@@ -1,5 +1,21 @@
 """Tests für Umwandlung und Prüfung (ohne Netz): python3 -m unittest discover -s tests"""
-import datetime, hashlib, http.server, io, json, os, sys, tempfile, threading, unittest
+import datetime, errno, hashlib, http.server, io, json, os, socket, sys, tempfile, threading, unittest
+
+
+def freier_port():
+    """Ein Port auf 127.0.0.1, auf dem niemand lauscht (Verbindung wird verweigert)."""
+    s = socket.socket()
+    s.bind(('127.0.0.1', 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+# Runde 59: hole_orte.main holt für ein gescheitertes Land die veröffentlichte Datei. Im Test nie
+# von GitHub Pages (im ersten Testlauf von Runde 59 geschah das fünfmal, bevor es diese Zeile
+# gab): Vorgabe ist ein Port ohne Dienst; Tests mit veröffentlichter Datei setzen ihren Server.
+KEIN_PAGES = 'http://127.0.0.1:%d' % freier_port()
+os.environ['ORTE_VEROEFFENTLICHT'] = KEIN_PAGES
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'tools'))
 import hole_orte  # noqa: E402
@@ -99,7 +115,7 @@ class Rueckfall(unittest.TestCase):
         aufrufe = []
         alt_g = geofabrik.holen
         try:
-            geofabrik.holen = lambda land: aufrufe.append(land) or {'elements': []}
+            geofabrik.holen = lambda land, **k: aufrufe.append(land) or {'elements': []}
             os.environ['ORTE_QUELLE'] = 'overpass'
             self.assertEqual(hole_orte.holen('ch'), {'elements': []})
             self.assertEqual(aufrufe, ['ch'], 'auch mit ORTE_QUELLE=overpass der Auszug')
@@ -929,125 +945,380 @@ class Wiederholung(_MitGeofabrik, unittest.TestCase):
         self.assertIn('nach 2 Versuchen', str(ctx.exception))
         self.assertIn('Zeitgrenze von 1100 s erreicht', sys.stderr.getvalue())
 
-    def test_keine_verbindung_wiederholen_dann_diagnose_je_adresse(self):
-        # Wie am 16.11.2026: Es kommt gar keine Verbindung zustande. Hier ein
-        # Port, auf dem niemand lauscht.
-        import socket
-        s = socket.socket()
-        s.bind(('127.0.0.1', 0))
-        port = s.getsockname()[1]
-        s.close()
-        with self.assertRaises(self.geofabrik.Gescheitert):
+    def test_sperre_alle_ipv4_verweigern_kein_weiterer_versuch(self):
+        # Runde 59, Marcels Entscheidung 1: wie am 23.11. und 30.11.2026 auf AWS (alle vier
+        # IPv4-Adressen „Connection refused“): ein Versuch, keine Pause, Gescheitert mit sperre.
+        # Bis Runde 58 lief derselbe Fall (Port ohne Dienst) fünfmal mit allen Pausen.
+        port = freier_port()
+        with self.assertRaises(self.geofabrik.Gescheitert) as ctx:
             self.geofabrik.laden('ch', self.ziel, quelle='http://127.0.0.1:%d/%%s-latest.osm.pbf' % port,
                                  schlafen=self.pausen.append)
-        self.assertEqual(self.pausen, [60, 120, 240, 480])
+        self.assertEqual(self.pausen, [], 'keine Pause')
+        self.assertTrue(ctx.exception.sperre)
+        self.assertIn('nach 1 Versuchen nicht vollständig (Sperre)', str(ctx.exception))
         protokoll = sys.stderr.getvalue()
-        self.assertEqual(protokoll.count('gescheitert: <urlopen error'), 5)
+        self.assertEqual(protokoll.count('gescheitert: <urlopen error'), 1)
         self.assertIn('Diagnose 127.0.0.1: IPv4 127.0.0.1 Port %d: ' % port, protokoll)
         self.assertIn('Connection refused', protokoll.split('Diagnose', 1)[1])
+        self.assertIn('ch: Sperre: alle IPv4-Adressen von 127.0.0.1 verweigern die Verbindung, kein weiterer '
+                      'Versuch und keine Pause bei Geofabrik', protokoll)
+
+    def test_verbindungsfehler_ohne_sperre_weiter_mit_pausen(self):
+        # Verweigert nur eine von zwei IPv4-Adressen (die andere läuft in eine Zeitüberschreitung),
+        # ist das keine Sperre: fünf Versuche mit allen Pausen wie bisher, Diagnose nach jedem.
+        port = freier_port()
+        diagnosen = []
+        alt = self.geofabrik.netz_diagnose
+        self.geofabrik.netz_diagnose = lambda url, **k: diagnosen.append(url) or [
+            ('IPv4', '192.0.2.1', errno.ECONNREFUSED), ('IPv4', '192.0.2.2', errno.ETIMEDOUT),
+            ('IPv6', '2001:db8::1', errno.ENETUNREACH)]
+        try:
+            with self.assertRaises(self.geofabrik.Gescheitert) as ctx:
+                self.geofabrik.laden('ch', self.ziel, quelle='http://127.0.0.1:%d/%%s-latest.osm.pbf' % port,
+                                     schlafen=self.pausen.append)
+        finally:
+            self.geofabrik.netz_diagnose = alt
+        self.assertFalse(ctx.exception.sperre)
+        self.assertEqual(self.pausen, [60, 120, 240, 480])
+        self.assertEqual(len(diagnosen), 5, 'eine Diagnose je Versuch')
+        self.assertNotIn('Sperre', sys.stderr.getvalue())
+
+    def test_gesperrt_nur_wenn_jede_ipv4_verweigert(self):
+        g, R, T, U = self.geofabrik.gesperrt, errno.ECONNREFUSED, errno.ETIMEDOUT, errno.ENETUNREACH
+        wie_am_30_11 = [('IPv4', a, R) for a in ('95.216.245.185', '95.217.45.61', '95.216.245.233',
+                                                 '95.217.63.98')] + [('IPv6', '2a01:4f9:4a:1767::2', U)]
+        self.assertTrue(g(wie_am_30_11))
+        self.assertTrue(g([('IPv4', '192.0.2.1', R)]))
+        self.assertFalse(g(wie_am_30_11 + [('IPv4', '192.0.2.9', None)]), 'eine Verbindung steht')
+        self.assertFalse(g(wie_am_30_11[:3] + [('IPv4', '192.0.2.9', T)]), 'Zeitüberschreitung')
+        self.assertFalse(g([('IPv4', '192.0.2.1', U)]), 'Netz nicht erreichbar ist keine Sperre')
+        self.assertFalse(g([('IPv6', '2001:db8::1', R)]), 'nur IPv6 zählt nicht')
+        self.assertFalse(g([]), 'Namensauflösung gescheitert')
+        self.assertFalse(g(None), 'ersetzte Diagnose ohne Ergebnis')
 
     def test_diagnose_meldet_auch_eine_erreichbare_adresse(self):
         aus = io.StringIO()
-        self.geofabrik.netz_diagnose(self.basis + 'x', aus=aus)
+        ergebnisse = self.geofabrik.netz_diagnose(self.basis + 'x', aus=aus)
         self.assertIn('IPv4 127.0.0.1 Port %d: Verbindung steht' % self.server.server_port, aus.getvalue())
-        self.geofabrik.netz_diagnose('https://gibt-es-nicht.invalid/x', aus=aus)
+        self.assertEqual(ergebnisse, [('IPv4', '127.0.0.1', None)])
+        self.assertFalse(self.geofabrik.gesperrt(ergebnisse))
+        port = freier_port()
+        self.assertEqual(self.geofabrik.netz_diagnose('http://127.0.0.1:%d/x' % port, aus=aus),
+                         [('IPv4', '127.0.0.1', errno.ECONNREFUSED)])
+        self.assertEqual(self.geofabrik.netz_diagnose('https://gibt-es-nicht.invalid/x', aus=aus), [])
         self.assertIn('Diagnose gibt-es-nicht.invalid: Namensauflösung gescheitert', aus.getvalue())
 
 
-class OhneRueckfall(unittest.TestCase):
-    """Seit Runde 54: Kommt der Auszug nach allen Versuchen nicht, endet der
-    Lauf rot und veröffentlicht nichts; online bleibt der alte Stand, der
-    Dienstagslauf holt nach (bis Runde 53 fragte das Land Overpass)."""
+class _Pages(http.server.BaseHTTPRequestHandler):
+    """Lokaler Ersatz für GitHub Pages: `dateien` je Pfad (Byte), sonst 404."""
+    dateien = {}
+    anfragen = []
+
+    def do_GET(self):
+        type(self).anfragen.append((self.path, self.headers.get('User-Agent')))
+        inhalt = type(self).dateien.get(self.path)
+        self.send_response(200 if inhalt is not None else 404)
+        self.send_header('Content-Length', str(len(inhalt or b'')))
+        self.end_headers()
+        self.wfile.write(inhalt or b'')
+
+    def log_message(self, *a):
+        pass
+
+
+class LandFuerLand(unittest.TestCase):
+    """Runde 59 (Marcels Entscheidungen 2 bis 5, 30.11.2026): DE nach Geofabrik vom Spiegel der
+    GWDG; scheitern alle Quellen eines Lands, bleibt seine veröffentlichte Datei, solange ihr Stand
+    höchstens 13 Tage alt ist; ein gescheitertes Land hält die anderen nicht auf. Bis Runde 58
+    endete der Lauf beim ersten gescheiterten Auszug (Klasse OhneRueckfall)."""
+    HEUTE = datetime.date(2026, 11, 30)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = http.server.HTTPServer(('127.0.0.1', 0), _Pages)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.pages = 'http://127.0.0.1:%d' % cls.server.server_port
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
 
     def setUp(self):
         import geofabrik
         self.geofabrik = geofabrik
-        self.alt = (geofabrik.holen, geofabrik._einmal_laden, geofabrik.netz_diagnose)
+        self.alt = (geofabrik.holen, geofabrik._einmal_laden, geofabrik.netz_diagnose, geofabrik.elemente,
+                    geofabrik.QUELLEN, geofabrik.time.sleep)
+        self.pausen = []
+        geofabrik.time.sleep = self.pausen.append
         self.stderr = sys.stderr
         sys.stderr = io.StringIO()
         hole_orte.genutzt.clear()
+        _Pages.dateien, _Pages.anfragen = {}, []
         os.environ.pop('ORTE_QUELLEN_DATEI', None)
+        os.environ['ORTE_VEROEFFENTLICHT'] = self.pages
+        self.quellen = os.path.join(tempfile.mkdtemp(), 'quellen.json')
+        self.ziel = tempfile.mkdtemp()
 
     def tearDown(self):
         sys.stderr = self.stderr
-        self.geofabrik.holen, self.geofabrik._einmal_laden, self.geofabrik.netz_diagnose = self.alt
+        (self.geofabrik.holen, self.geofabrik._einmal_laden, self.geofabrik.netz_diagnose, self.geofabrik.elemente,
+         self.geofabrik.QUELLEN, self.geofabrik.time.sleep) = self.alt
         os.environ.pop('ORTE_QUELLEN_DATEI', None)
+        os.environ['ORTE_VEROEFFENTLICHT'] = KEIN_PAGES
 
-    def frisch(self, n=1):
-        return {'osm3s': {'timestamp_osm_base': datetime.date.today().isoformat() + 'T00:00:00Z'},
+    def frisch(self, n=1, stand=None):
+        return {'osm3s': {'timestamp_osm_base': (stand or self.HEUTE - datetime.timedelta(days=1)).isoformat()
+                          + 'T21:21:00Z'},
                 'elements': [knoten(i, {'amenity': 'drinking_water'}) for i in range(1, n + 1)]}
 
-    def test_wie_am_16_11_netz_nicht_erreichbar_dann_rot(self):
-        # Der Fehler aus dem Protokoll des Laufs 43860656823: fünf Versuche,
-        # eine Diagnose, dann Gescheitert, kein weiterer Abruf irgendwo.
+    def veroeffentlichen(self, land, alter_tage, n=3):
+        """Legt <land>.json auf den lokalen Pages-Ersatz, Stand alter_tage vor HEUTE; gibt die Byte."""
+        stand = (self.HEUTE - datetime.timedelta(days=alter_tage)).isoformat()
+        inhalt = json.dumps(datei(gueltig(land, n=n), stand=stand), ensure_ascii=False,
+                            separators=(',', ':')).encode('utf-8')
+        _Pages.dateien['/%s.json' % land] = inhalt
+        return inhalt
+
+    def main(self, *laender):
+        """hole_orte.main mit ORTE_QUELLEN_DATEI; gibt (Exit-Code oder None, stdout) zurück."""
+        os.environ['ORTE_QUELLEN_DATEI'] = self.quellen
+        argv, stdout = sys.argv, sys.stdout
+        sys.argv, sys.stdout = ['hole_orte.py', self.ziel] + list(laender), io.StringIO()
+        code = None
+        try:
+            hole_orte.main(heute=self.HEUTE)
+        except SystemExit as e:
+            code = e.code
+        finally:
+            ausgabe = sys.stdout.getvalue()
+            sys.argv, sys.stdout = argv, stdout
+        return code, ausgabe
+
+    def auszuege(self, scheitern=(), sperre=False):
+        """geofabrik.holen ersetzt: für Länder in `scheitern` Gescheitert (jede Quelle), sonst frisch."""
+        aufrufe = []
+
+        def holen(land, url=None, name='Geofabrik'):
+            aufrufe.append((land, name))
+            if land in scheitern:
+                g = self.geofabrik.Gescheitert('%s: Auszug von %s nach 1 Versuchen nicht vollständig' % (land, name))
+                g.sperre = sperre
+                raise g
+            return self.frisch(2)
+        self.geofabrik.holen = holen
+        return aufrufe
+
+    def quellen_lesen(self):
+        with open(self.quellen, encoding='utf-8') as d:
+            return json.load(d)
+
+    # --- Quellen je Land -------------------------------------------------------------------
+
+    def test_quellen_je_land(self):
+        q = {land: [(k, url) for k, _, url in self.geofabrik.QUELLEN[land]] for land in orte.LAENDER}
+        self.assertEqual(q, {
+            'de': [('geofabrik', 'https://download.geofabrik.de/europe/germany-latest.osm.pbf'),
+                   ('gwdg', 'https://ftp.gwdg.de/pub/misc/openstreetmap/download.geofabrik.de/germany-latest.osm.pbf')],
+            'at': [('geofabrik', 'https://download.geofabrik.de/europe/austria-latest.osm.pbf')],
+            'ch': [('geofabrik', 'https://download.geofabrik.de/europe/switzerland-latest.osm.pbf')],
+        })
+
+    def test_wie_am_16_11_netz_nicht_erreichbar_dann_gwdg_dann_gescheitert(self):
+        # Der Fehler aus dem Protokoll des Laufs 43860656823, ohne Sperre (die Diagnose sagt
+        # nichts): je Quelle fünf Versuche mit allen Pausen, erst Geofabrik, dann der Spiegel.
         import urllib.error
-        versuche, diagnosen, pausen = [], [], []
+        versuche, diagnosen = [], []
 
         def einmal(url, ziel, zaehler):
             versuche.append(url)
             raise urllib.error.URLError(OSError(101, 'Network is unreachable'))
         self.geofabrik._einmal_laden = einmal
         self.geofabrik.netz_diagnose = lambda url, **k: diagnosen.append(url)
-        alt_sleep = self.geofabrik.time.sleep
-        self.geofabrik.time.sleep = pausen.append
-        try:
-            with self.assertRaises(self.geofabrik.Gescheitert) as ctx:
-                hole_orte.holen('de')
-        finally:
-            self.geofabrik.time.sleep = alt_sleep
+        with self.assertRaises(self.geofabrik.Gescheitert) as ctx:
+            hole_orte.holen('de')
         self.assertNotEqual(ctx.exception.code, 0)
-        self.assertEqual(versuche, ['https://download.geofabrik.de/europe/germany-latest.osm.pbf'] * 5)
-        self.assertEqual(pausen, [60, 120, 240, 480])
-        self.assertEqual(diagnosen, versuche[:1], 'eine Diagnose nach dem letzten Versuch')
+        self.assertFalse(ctx.exception.sperre)
+        self.assertEqual(versuche, ['https://download.geofabrik.de/europe/germany-latest.osm.pbf'] * 5
+                         + [self.geofabrik.SPIEGEL_DE] * 5)
+        self.assertEqual(self.pausen, [60, 120, 240, 480] * 2)
+        self.assertEqual(diagnosen, versuche, 'eine Diagnose nach jedem Versuch')
         self.assertNotIn('de', hole_orte.genutzt)
-        self.assertNotIn('Rückfall', sys.stderr.getvalue())
+        self.assertIn('de: Quelle geofabrik gescheitert', sys.stderr.getvalue())
+        self.assertIn('de: Quelle gwdg gescheitert', sys.stderr.getvalue())
 
-    def test_ein_land_scheitert_lauf_rot_nichts_halbes(self):
-        # CH kommt, AT scheitert: Exit ungleich 0, kein at.json, keine
-        # Quellen-Datei; die Prüfung fände die Lücke auch.
-        def auszug(land):
-            if land == 'ch':
-                return self.frisch(2)
-            raise self.geofabrik.Gescheitert('%s: Geofabrik-Auszug nach 5 Versuchen nicht vollständig' % land)
-        self.geofabrik.holen = auszug
-        ziel = tempfile.mkdtemp()
-        quellen = os.path.join(tempfile.mkdtemp(), 'quellen.json')
-        os.environ['ORTE_QUELLEN_DATEI'] = quellen
-        argv, stdout = sys.argv, sys.stdout
-        sys.argv, sys.stdout = ['hole_orte.py', ziel, 'ch', 'at', 'de'], io.StringIO()
-        try:
-            with self.assertRaises(SystemExit) as ctx:
-                hole_orte.main()
-        finally:
-            sys.argv, sys.stdout = argv, stdout
-        self.assertNotIn(ctx.exception.code, (0, None), 'der Schritt im Workflow scheitert')
-        self.assertEqual(sorted(os.listdir(ziel)), ['ch.json'])
-        self.assertFalse(os.path.exists(quellen))
-        self.assertIn('at: Datei fehlt', pruefe_orte.pruefen(ziel))
-        self.assertIn('de: Datei fehlt', pruefe_orte.pruefen(ziel))
+    def spiegel_server(self, md5_falsch=False):
+        """Geofabrik: ein Port ohne Dienst (verweigert wie am 30.11.); GWDG: der lokale Server
+        mit dem Pfad des Spiegels und der .md5 daneben, wie am 30.11.2026 gesehen."""
+        inhalt = b'PBF' * 400
+        pfad = '/pub/misc/openstreetmap/download.geofabrik.de/germany-latest.osm.pbf'
+        md5 = '0123456789abcdef0123456789abcdef' if md5_falsch else hashlib.md5(inhalt).hexdigest()
+        _Pages.dateien[pfad] = inhalt
+        _Pages.dateien[pfad + '.md5'] = ('%s  germany-261129.osm.pbf\n' % md5).encode()
+        self.geofabrik.QUELLEN = dict(self.alt[4], de=(
+            ('geofabrik', 'Geofabrik', 'http://127.0.0.1:%d/europe/germany-latest.osm.pbf' % freier_port()),
+            ('gwdg', 'GWDG-Spiegel', self.pages + pfad)))
+        gelesen = []
+        self.geofabrik.elemente = lambda p: gelesen.append(open(p, 'rb').read()) or self.frisch(3)
+        return pfad, inhalt, gelesen
+
+    def test_rueckfall_auf_gwdg_nach_sperre(self):
+        pfad, inhalt, gelesen = self.spiegel_server()
+        roh = hole_orte.holen('de')
+        self.assertEqual(hole_orte.genutzt['de'], 'gwdg')
+        self.assertEqual(len(roh['elements']), 3)
+        self.assertEqual(gelesen, [inhalt], 'genau die Datei vom Spiegel, Länge und md5 geprüft')
+        self.assertEqual(self.pausen, [], 'Sperre bei Geofabrik: keine Pause; Spiegel beim ersten Versuch')
+        protokoll = sys.stderr.getvalue()
+        self.assertIn('de: Quelle geofabrik gesperrt', protokoll)
+        self.assertIn('de: 1200 Byte in 1 Versuch(en) geladen (GWDG-Spiegel)', protokoll)
+        abrufe = [p for p, _ in _Pages.anfragen]
+        self.assertEqual(abrufe, [pfad, pfad + '.md5'])
+        self.assertEqual({ua for _, ua in _Pages.anfragen}, {orte.USER_AGENT})
+
+    def test_falsche_md5_beim_spiegel_abgelehnt(self):
+        pfad, inhalt, gelesen = self.spiegel_server(md5_falsch=True)
+        with self.assertRaises(self.geofabrik.Gescheitert):
+            hole_orte.holen('de')
+        self.assertEqual(gelesen, [], 'nichts gelesen')
+        self.assertNotIn('de', hole_orte.genutzt)
+        protokoll = sys.stderr.getvalue()
+        self.assertIn('Prüfsumme', protokoll)
+        self.assertIn('de: Quelle gwdg gescheitert', protokoll)
+        # Höchstens zweimal die Länge des Auszugs, wie bei Geofabrik.
+        self.assertEqual([p for p, _ in _Pages.anfragen].count(pfad), 2)
+        self.assertEqual(self.pausen, [60])
+
+    # --- Behalten ---------------------------------------------------------------------------
+
+    def test_at_innerhalb_der_grenze_behalten(self):
+        import stand
+        self.assertEqual(hole_orte.BEHALTEN_HOECHSTENS_TAGE, 13)
+        alt = self.veroeffentlichen('at', 13)
+        aufrufe = self.auszuege(scheitern=('at',), sperre=True)
+        code, ausgabe = self.main()
+        self.assertIsNone(code, 'grün')
+        self.assertEqual([l for l, _ in aufrufe], ['de', 'at', 'ch'])
+        with open(os.path.join(self.ziel, 'at.json'), 'rb') as d:
+            self.assertEqual(d.read(), alt, 'Byte für Byte die veröffentlichte Datei')
+        self.assertEqual(self.quellen_lesen(), {'de': 'geofabrik', 'at': 'behalten', 'ch': 'geofabrik'})
+        self.assertIn('::warning::at: kein Auszug; die veröffentlichte Datei bleibt (Stand 2026-11-17, 13 Tage '
+                      'alt, höchstens 13; 3 Einträge)', ausgabe)
+        self.assertIn('Quellen: de geofabrik, at behalten, ch geofabrik', ausgabe)
+        self.assertEqual(_Pages.anfragen, [('/at.json', orte.USER_AGENT)])
+        daten = stand.berechnen(self.ziel, heute=self.HEUTE)
+        self.assertEqual(daten['quelle'], {'de': 'geofabrik', 'at': 'behalten', 'ch': 'geofabrik'})
+        self.assertEqual(daten['stand']['at'], '2026-11-17')
+        self.assertEqual(stand.rueckfall(daten), 'DE: geofabrik (Stand 2026-11-29); AT: behalten (Stand 2026-11-17); '
+                                                 'CH: geofabrik (Stand 2026-11-29)')
+
+    def test_behaltene_datei_wird_zu_v2_mit_foodsharing(self):
+        # Entscheidung 3: v2 entsteht für ein behaltenes Land aus der behaltenen v1 plus foodsharing.
+        import foodsharing, v2_bauen
+        alt = self.veroeffentlichen('at', 9)
+        self.auszuege(scheitern=('at',))
+        self.assertIsNone(self.main()[0])
+        marker = [{'id': i, 'name': 'Fairteiler %d' % i, 'lat': 48.2, 'lon': round(16.3 + i * 0.0005, 6),
+                   'categoryType': None} for i in range(1, foodsharing.MINDESTENS + 1)]
+        v2_bauen.bauen(self.ziel, {'foodsharing_aktiv': True}, holen=lambda: marker)
+        with open(os.path.join(self.ziel, 'v2', 'at.json'), encoding='utf-8') as d:
+            v2 = json.load(d)
+        v1 = json.loads(alt)
+        self.assertEqual(v2['stand'], v1['stand'])
+        self.assertEqual([e for e in v2['eintraege'] if not e['id'].startswith('fs')], v1['eintraege'])
+        self.assertEqual(sum(1 for e in v2['eintraege'] if e['id'].startswith('fs')), foodsharing.MINDESTENS)
+        self.assertEqual(v2['quellen'], [v2_bauen.OSM_QUELLE, foodsharing.QUELLE])
+
+    def test_at_zu_alt_macht_den_lauf_rot(self):
+        self.veroeffentlichen('at', 14)
+        aufrufe = self.auszuege(scheitern=('at',))
+        code, ausgabe = self.main()
+        self.assertNotIn(code, (0, None), 'rot')
+        self.assertIn('at', str(code))
+        self.assertEqual([l for l, _ in aufrufe], ['de', 'at', 'ch'], 'CH läuft nach AT trotzdem')
+        self.assertEqual(sorted(os.listdir(self.ziel)), ['ch.json', 'de.json'])
+        self.assertFalse(os.path.exists(self.quellen), 'keine Quellen-Datei, der Schritt scheitert')
+        self.assertIn('::error::at: kein Auszug, und die veröffentlichte Datei bleibt nicht: veröffentlichte Datei '
+                      'hat Stand 2026-11-16, 14 Tage alt (höchstens 13)', ausgabe)
+        self.assertIn('Quellen: de geofabrik, at GESCHEITERT, ch geofabrik', ausgabe)
+        self.assertIn('at: Datei fehlt', pruefe_orte.pruefen(self.ziel))
+
+    def test_de_scheitert_at_und_ch_laufen_trotzdem(self):
+        # DE scheitert an beiden Quellen (Marcels Antwort: DE behält wie AT und CH).
+        alt = self.veroeffentlichen('de', 4)
+        aufrufe = self.auszuege(scheitern=('de',), sperre=True)
+        code, ausgabe = self.main()
+        self.assertIsNone(code)
+        self.assertEqual(aufrufe, [('de', 'Geofabrik'), ('de', 'GWDG-Spiegel'), ('at', 'Geofabrik'),
+                                   ('ch', 'Geofabrik')])
+        self.assertEqual(self.quellen_lesen(), {'de': 'behalten', 'at': 'geofabrik', 'ch': 'geofabrik'})
+        with open(os.path.join(self.ziel, 'de.json'), 'rb') as d:
+            self.assertEqual(d.read(), alt)
+        for land in ('at', 'ch'):
+            with open(os.path.join(self.ziel, land + '.json'), encoding='utf-8') as d:
+                self.assertEqual(json.load(d)['stand'], '2026-11-29', land)
+
+    def test_de_ohne_veroeffentlichte_datei_rot_at_und_ch_trotzdem_geholt(self):
+        # Wie bis Runde 58 bleibt nichts Halbes: Exit ungleich 0, keine Quellen-Datei; aber AT und
+        # CH sind trotzdem geholt (bis Runde 58 endete der Lauf beim ersten Land).
+        aufrufe = self.auszuege(scheitern=('de',))
+        code, ausgabe = self.main()
+        self.assertNotIn(code, (0, None))
+        self.assertEqual([l for l, _ in aufrufe], ['de', 'de', 'at', 'ch'])
+        self.assertEqual(sorted(os.listdir(self.ziel)), ['at.json', 'ch.json'])
+        self.assertFalse(os.path.exists(self.quellen))
+        self.assertIn('::error::de: kein Auszug, und die veröffentlichte Datei bleibt nicht: veröffentlichte '
+                      'Datei %s/de.json nicht zu holen' % self.pages, ausgabe)
+
+    def test_abgebrochene_oder_kaputte_veroeffentlichte_datei_bleibt_nicht(self):
+        import http.client
+        for fehler in (http.client.IncompleteRead(b'{"st'), ConnectionResetError(104, 'reset')):
+            def laden(url, fehler=fehler):
+                raise fehler
+            with self.assertRaises(hole_orte.NichtBehalten):
+                hole_orte.behalten('at', self.pages, self.HEUTE, laden=laden)
+        for inhalt in (b'{"stand": "gestern"}', b'[1]', b'\xff\xfe', b'{"st'):
+            with self.assertRaises(hole_orte.NichtBehalten, msg=inhalt):
+                hole_orte.behalten('at', self.pages, self.HEUTE, laden=lambda url, i=inhalt: i)
+
+    def test_ohne_datenstand_im_auszug_behalten(self):
+        # Ein Auszug ohne Zeitstempel bricht nicht mehr den ganzen Lauf ab: das Land behält.
+        alt = self.veroeffentlichen('ch', 2)
+        self.geofabrik.holen = lambda land, **k: (dict(self.frisch(2), osm3s={}) if land == 'ch' else self.frisch(2))
+        code, ausgabe = self.main()
+        self.assertIsNone(code)
+        self.assertEqual(self.quellen_lesen()['ch'], 'behalten')
+        self.assertIn('ch: kein Auszug (ch: ohne Datenstand', sys.stderr.getvalue())
+        with open(os.path.join(self.ziel, 'ch.json'), 'rb') as d:
+            self.assertEqual(d.read(), alt)
+
+    def test_spiegel_meldet_warnung(self):
+        self.spiegel_server()
+        self.geofabrik.QUELLEN = dict(self.geofabrik.QUELLEN, at=(), ch=())
+        self.veroeffentlichen('at', 1)
+        self.veroeffentlichen('ch', 1)
+        code, ausgabe = self.main()
+        self.assertIsNone(code)
+        self.assertIn('::warning::de: Auszug von der Quelle gwdg, nicht von Geofabrik', ausgabe)
+        self.assertIn('de: 3 Einträge, Stand 2026-11-29, Quelle gwdg', ausgabe)
 
     def test_quellen_datei_fuer_stand_json(self):
         import stand
-        self.geofabrik.holen = lambda land: self.frisch(2)
-        ziel = tempfile.mkdtemp()
-        quellen = os.path.join(tempfile.mkdtemp(), 'quellen.json')
-        os.environ['ORTE_QUELLEN_DATEI'] = quellen
-        argv, stdout = sys.argv, sys.stdout
-        sys.argv, sys.stdout = ['hole_orte.py', ziel], io.StringIO()
-        try:
-            hole_orte.main()
-            ausgabe = sys.stdout.getvalue()
-        finally:
-            sys.argv, sys.stdout = argv, stdout
+        self.auszuege()
+        code, ausgabe = self.main()
+        self.assertIsNone(code)
         self.assertEqual(ausgabe.count('Quelle geofabrik'), 3)
-        with open(quellen, encoding='utf-8') as d:
-            self.assertEqual(json.load(d), {'de': 'geofabrik', 'at': 'geofabrik', 'ch': 'geofabrik'})
-        self.assertEqual(stand.quelle_aus(quellen), 'geofabrik')
-        self.assertEqual(stand.berechnen(ziel, heute=datetime.date(2026, 11, 20))['quelle'], 'geofabrik')
-        with open(quellen, 'w', encoding='utf-8') as d:
-            json.dump({'de': 'alt', 'at': 'geofabrik', 'ch': 'geofabrik'}, d)
-        self.assertEqual(stand.quelle_aus(quellen), 'de: alt, at: geofabrik, ch: geofabrik')
-        self.assertIsNone(stand.quelle_aus(quellen + '.fehlt'))
+        self.assertNotIn('::warning::', ausgabe)
+        self.assertEqual(self.quellen_lesen(), {'de': 'geofabrik', 'at': 'geofabrik', 'ch': 'geofabrik'})
+        self.assertEqual(stand.quelle_aus(self.quellen), {'de': 'geofabrik', 'at': 'geofabrik', 'ch': 'geofabrik'})
+        daten = stand.berechnen(self.ziel, heute=self.HEUTE)
+        self.assertEqual(daten['quelle'], {'de': 'geofabrik', 'at': 'geofabrik', 'ch': 'geofabrik'})
+        self.assertEqual(stand.rueckfall(daten), '', 'alle von Geofabrik: kein Rückfall')
+        with open(self.quellen, 'w', encoding='utf-8') as d:
+            json.dump({'de': 'gwdg', 'at': 'geofabrik'}, d)
+        self.assertEqual(stand.quelle_aus(self.quellen), {'de': 'gwdg', 'at': 'geofabrik', 'ch': '?'})
+        self.assertIsNone(stand.quelle_aus(self.quellen + '.fehlt'))
+        self.assertEqual(_Pages.anfragen, [], 'kein Abruf der veröffentlichten Dateien')
 
 
 class Kennung(unittest.TestCase):
@@ -1188,8 +1459,9 @@ class Stand(unittest.TestCase):
         for land, n in (('de', 3), ('at', 2), ('ch', 1)):
             with open(os.path.join(ordner, land + '.json'), 'w', encoding='utf-8') as d:
                 json.dump(datei(gueltig(land, n=n), stand='2026-11-1%d' % n), d)
-        daten = stand.berechnen(ordner, heute=datetime.date(2026, 11, 16), quelle='geofabrik')
-        self.assertEqual(daten, {'lauf': '2026-11-16', 'quelle': 'geofabrik',
+        quelle = {'de': 'geofabrik', 'at': 'geofabrik', 'ch': 'geofabrik'}
+        daten = stand.berechnen(ordner, heute=datetime.date(2026, 11, 16), quelle=quelle)
+        self.assertEqual(daten, {'lauf': '2026-11-16', 'quelle': quelle,
                                  'stand': {'de': '2026-11-13', 'at': '2026-11-12', 'ch': '2026-11-11'},
                                  'eintraege': {'de': 3, 'at': 2, 'ch': 1}})
         pfad = os.path.join(ordner, 'stand.json')
@@ -1197,6 +1469,45 @@ class Stand(unittest.TestCase):
         with open(pfad, encoding='utf-8') as d:
             self.assertEqual(json.load(d), daten)
         self.assertEqual(stand.kurz(daten), 'DE 2026-11-13 (3), AT 2026-11-12 (2), CH 2026-11-11 (1)')
+        self.assertEqual(stand.rueckfall(daten), '')
+
+    def test_quelle_je_land_und_rueckfall(self):
+        # Runde 59, Entscheidung 5: stand.json nennt je Land Quelle und Stand.
+        import stand
+        daten = {'lauf': '2026-11-30', 'quelle': {'de': 'gwdg', 'at': 'behalten', 'ch': 'geofabrik'},
+                 'stand': {'de': '2026-11-29', 'at': '2026-11-19', 'ch': '2026-11-29'},
+                 'eintraege': {'de': 17050, 'at': 9310, 'ch': 16170}}
+        self.assertEqual(stand.kurz(daten), 'DE 2026-11-29 (17050, gwdg), AT 2026-11-19 (9310, behalten), '
+                                            'CH 2026-11-29 (16170)')
+        self.assertEqual(stand.rueckfall(daten), 'DE: gwdg (Stand 2026-11-29); AT: behalten (Stand 2026-11-19); '
+                                                 'CH: geofabrik (Stand 2026-11-29)')
+        # Eine stand.json bis Runde 58 (quelle als Text) lässt sich weiter kurz fassen.
+        alt = dict(daten, quelle='geofabrik')
+        self.assertEqual(stand.kurz(alt), 'DE 2026-11-29 (17050), AT 2026-11-19 (9310), CH 2026-11-29 (16170)')
+        self.assertEqual(stand.rueckfall(alt), '')
+
+    def test_ausgabe_fuer_github_output(self):
+        import subprocess
+        ordner = tempfile.mkdtemp()
+        for land in orte.LAENDER:
+            with open(os.path.join(ordner, land + '.json'), 'w', encoding='utf-8') as d:
+                json.dump(datei(gueltig(land, n=2), stand='2026-11-29'), d)
+        quellen = os.path.join(ordner, 'quellen.json')
+        for inhalt, rueckfall in (({'de': 'geofabrik', 'at': 'geofabrik', 'ch': 'geofabrik'}, 'rueckfall='),
+                                  ({'de': 'gwdg', 'at': 'geofabrik', 'ch': 'geofabrik'},
+                                   'rueckfall=DE: gwdg (Stand 2026-11-29); AT: geofabrik (Stand 2026-11-29); '
+                                   'CH: geofabrik (Stand 2026-11-29)')):
+            with open(quellen, 'w', encoding='utf-8') as d:
+                json.dump(inhalt, d)
+            lauf = subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), '..', 'tools', 'stand.py'),
+                                   ordner], capture_output=True, text=True,
+                                  env=dict(os.environ, ORTE_QUELLEN_DATEI=quellen, PYTHONDONTWRITEBYTECODE='1'))
+            self.assertEqual(lauf.returncode, 0, lauf.stderr)
+            zeilen = lauf.stdout.splitlines()
+            self.assertEqual(len(zeilen), 2, zeilen)
+            self.assertTrue(zeilen[0].startswith('stand={'))
+            self.assertEqual(json.loads(zeilen[0][6:])['quelle'], inhalt)
+            self.assertEqual(zeilen[1], rueckfall)
 
 
 class Workflow(unittest.TestCase):
@@ -1220,7 +1531,7 @@ class Workflow(unittest.TestCase):
         # Läufen); jeder Job läuft fest auf ubuntu-24.04.
         import re
         runner = re.findall(r'^    runs-on: (\S+)$', self.text, re.M)
-        self.assertEqual(runner, ['ubuntu-24.04'] * 5, 'vorab, bauen, veroeffentlichen, stand, melden')
+        self.assertEqual(runner, ['ubuntu-24.04'] * 6, 'vorab, bauen, veroeffentlichen, stand, rueckfall, melden')
         self.assertNotIn('ubuntu-latest', self.text)
 
     def test_krumme_minute_und_osmium_gepinnt(self):
@@ -1276,12 +1587,66 @@ class Workflow(unittest.TestCase):
 
     def test_melden_bei_fehler_nur_mit_issues_write(self):
         melden = self.job('melden')
-        self.assertIn('needs: [vorab, bauen, veroeffentlichen, stand]', melden)
+        self.assertIn('needs: [vorab, bauen, veroeffentlichen, stand, rueckfall]', melden)
         self.assertIn('if: ${{ failure() }}', melden)
         rechte = melden.split('permissions:\n', 1)[1].split('\n    env:', 1)[0]
         self.assertEqual(rechte.split(), ['issues:', 'write'])
         self.assertIn('--label lauf-gescheitert', melden)
         self.assertIn('gh issue comment', melden)
+
+    def test_rueckfall_gruen_mit_warnung_und_issue(self):
+        # Runde 59, Entscheidung 5: Spiegel oder behalten → grün, Warnung, Issue-Kommentar.
+        bauen = self.job('bauen')
+        self.assertIn('rueckfall: ${{ steps.stand.outputs.rueckfall }}', bauen)
+        holen = bauen[bauen.index('- name: Orte holen'):bauen.index('hole_orte.py ausgabe')]
+        self.assertIn('ORTE_VEROEFFENTLICHT: "https://${{ github.repository_owner }}.github.io/'
+                      '${{ github.event.repository.name }}"', holen)
+        rueckfall = self.job('rueckfall')
+        self.assertIn('needs: [bauen, veroeffentlichen]', rueckfall)
+        self.assertIn("if: ${{ needs.bauen.outputs.rueckfall != '' }}", rueckfall)
+        rechte = rueckfall.split('permissions:\n', 1)[1].split('\n    env:', 1)[0]
+        self.assertEqual(rechte.split(), ['issues:', 'write'])
+        self.assertIn('RUECKFALL: ${{ needs.bauen.outputs.rueckfall }}', rueckfall)
+        skript = rueckfall.split('        run: |\n', 1)[1]
+        self.assertNotIn('${{', skript, 'Werte nur über env, nie in das Skript eingesetzt')
+        self.assertLess(self.text.index('\n  rueckfall:\n'), self.text.index('\n  melden:\n'))
+
+    def rueckfall_skript(self, offen):
+        """Führt den Schritt „Warnung und Issue“ mit bash aus, gh durch ein Skript ersetzt, das
+        seine Argumente mitschreibt; `offen` ist die Nummer des offenen Issues oder ''."""
+        import subprocess
+        zeilen = []
+        for z in self.job('rueckfall').split('        run: |\n', 1)[1].splitlines():
+            if z.strip() and not z.startswith(' ' * 10):
+                break  # Ende des Blocks (etwa die Kommentare vor dem Job melden)
+            zeilen.append(z[10:])
+        skript = '\n'.join(zeilen)
+        ordner = tempfile.mkdtemp()
+        protokoll = os.path.join(ordner, 'gh.txt')
+        with open(os.path.join(ordner, 'gh'), 'w', encoding='utf-8') as d:
+            d.write('#!/bin/bash\nprintf "%%s\\n---\\n" "$*" >> "%s"\n'
+                    'if [ "$1 $2" = "issue list" ]; then echo "%s"; fi\n' % (protokoll, offen))
+        os.chmod(os.path.join(ordner, 'gh'), 0o755)
+        lauf = subprocess.run(['bash', '-e', '-c', skript], capture_output=True, text=True, env=dict(
+            os.environ, PATH=ordner + os.pathsep + os.environ['PATH'], LAUF='https://example.invalid/runs/1',
+            ANLASS='schedule', RUECKFALL='DE: gwdg (Stand 2026-11-29); AT: behalten (Stand 2026-11-19); '
+                                         'CH: behalten (Stand 2026-11-19)'))
+        self.assertEqual(lauf.returncode, 0, lauf.stderr)
+        with open(protokoll, encoding='utf-8') as d:
+            return lauf.stdout, d.read()
+
+    def test_rueckfall_kommentiert_das_offene_issue(self):
+        ausgabe, gh = self.rueckfall_skript('3')
+        self.assertIn('::warning::Lauf mit Rückfall: DE: gwdg (Stand 2026-11-29); AT: behalten', ausgabe)
+        self.assertIn('issue comment 3 --body Lauf mit Rückfall (schedule, ', gh)
+        self.assertIn('Quelle je Land: DE: gwdg (Stand 2026-11-29); AT: behalten (Stand 2026-11-19)', gh)
+        self.assertNotIn('issue create', gh)
+
+    def test_rueckfall_legt_ein_issue_an(self):
+        _, gh = self.rueckfall_skript('')
+        self.assertIn("issue create --title Orte: Lauf mit Rückfall --label lauf-gescheitert --body Lauf mit "
+                      "Rückfall (schedule, ", gh)
+        self.assertNotIn('issue comment', gh)
 
     def test_stand_nach_der_veroeffentlichung_nur_mit_contents_write(self):
         stand = self.job('stand')

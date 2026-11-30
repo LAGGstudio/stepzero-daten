@@ -1,33 +1,94 @@
 """Holt die Orte je Land (DE, AT, CH) aus OpenStreetMap und schreibt
 ausgabe/<land>.json (kompakt), doppelte Einträge zusammengeführt.
 
-Einzige Quelle ist der tägliche Geofabrik-Auszug (tools/geofabrik.py, braucht
-pyosmium: `pip install osmium`; Hauptquelle seit dem 10.11.2026). Der
-Rückfall auf Overpass ist seit Runde 54 ganz entfernt: Der letzte Server
-dafür lieferte am 21.11.2026 Daten, die vier bis sechs Monate alt waren
-(README, „Wiederholung“). Kommt ein Auszug nach allen Versuchen nicht, endet der Lauf
-mit Exit-Code 1, nichts wird veröffentlicht, online bleibt der alte Stand, und
-der Dienstagslauf holt nach.
+Quelle ist der tägliche Länderauszug (tools/geofabrik.py, braucht pyosmium:
+`pip install osmium`): zuerst Geofabrik, für DE danach der Spiegel der GWDG
+(seit Runde 59). Der Rückfall auf Overpass ist seit Runde 54 ganz entfernt:
+Der letzte Server dafür lieferte am 21.11.2026 Daten, die vier bis sechs
+Monate alt waren (README, „Wiederholung“).
+
+Seit Runde 59 (Marcels Entscheidungen 3 und 4, 30.11.2026) steht jedes Land
+für sich: Scheitern alle Quellen eines Lands, bleibt dessen zuletzt
+veröffentlichte Datei v1 (von GitHub Pages, Byte für Byte), solange ihr
+Stand höchstens BEHALTEN_HOECHSTENS_TAGE alt ist; die anderen Länder laufen
+weiter. Ist sie älter (oder nicht zu holen), endet der Lauf mit Exit-Code 1,
+nachdem alle Länder versucht wurden; nichts wird veröffentlicht, online
+bleibt der alte Stand. Ein Land vom Spiegel oder behalten: eine Warnung
+(`::warning::`), der Lauf bleibt grün; Quelle je Land in stand.json.
 
   python3 tools/hole_orte.py [ausgabe] [de at ch]
 """
-import collections, json, os, re, sys, time
+import collections, datetime, http.client, json, os, re, sys, time, traceback, urllib.request
 
 sys.path.insert(0, os.path.dirname(__file__))
-from orte import ART_NAMEN, LAENDER, LIZENZ, doppelte_zusammenfuehren, eintrag  # noqa: E402
+from orte import ART_NAMEN, LAENDER, LIZENZ, USER_AGENT, doppelte_zusammenfuehren, eintrag  # noqa: E402
 
-# Woher jedes Land in diesem Lauf kam, für das Protokoll und stand.json; seit
-# Runde 54 immer 'geofabrik' (bis dahin auch 'overpass (<Server>)').
+# Woher jedes Land in diesem Lauf kam, für das Protokoll und stand.json:
+# 'geofabrik', 'gwdg' (Spiegel, nur DE) oder 'behalten' (die veröffentlichte
+# Datei blieb; seit Runde 59). Bis Runde 54 auch 'overpass (<Server>)'.
 genutzt = {}
+
+# Runde 59, Marcels Entscheidung (30.11.2026): Eine veröffentlichte Datei
+# bleibt höchstens so viele Tage nach ihrem Stand. Die App selbst kennt keine
+# Grenze für veraltete Orte (OrteStand.veraltet in lib/data/orte_laden.dart
+# regelt mit orteHaltbar = 7 Tage nur, wann sie neu lädt, und zeigt immer
+# „Stand: <Datum>“); maßgeblich ist der Wächter im Link-Check der App
+# (ORTE_HOECHSTENS_TAGE = 14 in tools/link_check.py meldet ältere Orte), mit
+# einem Tag Abstand darunter.
+BEHALTEN_HOECHSTENS_TAGE = 13
+# Die veröffentlichte Fassung (der Workflow setzt ORTE_VEROEFFENTLICHT).
+VEROEFFENTLICHT = 'https://laggstudio.github.io/stepzero-daten'
+
+
+class NichtBehalten(Exception):
+    """Die veröffentlichte Datei eines Lands bleibt nicht (zu alt, nicht da,
+    nicht lesbar): das Land ist gescheitert."""
 
 
 def holen(land):
-    """Der Geofabrik-Auszug des Lands; scheitert er, geofabrik.Gescheitert
-    (ein SystemExit mit Exit-Code ungleich 0), ohne Rückfall."""
+    """Der Auszug des Lands von der ersten Quelle, die ihn vollständig
+    liefert (geofabrik.QUELLEN: Geofabrik, für DE danach der Spiegel der
+    GWDG); scheitern alle, geofabrik.Gescheitert der letzten Quelle."""
     import geofabrik
-    roh = geofabrik.holen(land)
-    genutzt[land] = 'geofabrik'
-    return roh
+    letzter = None
+    for kuerzel, name, url in geofabrik.QUELLEN[land]:
+        try:
+            roh = geofabrik.holen(land, url=url, name=name)
+        except geofabrik.Gescheitert as fehler:
+            print('%s: Quelle %s %s: %s' % (land, kuerzel, 'gesperrt' if fehler.sperre else 'gescheitert', fehler),
+                  file=sys.stderr)
+            letzter = fehler
+            continue
+        genutzt[land] = kuerzel
+        return roh
+    raise letzter or geofabrik.Gescheitert('%s: keine Quelle' % land)
+
+
+def veroeffentlicht_laden(url):
+    """Die Datei, wie sie auf GitHub Pages liegt (Byte); 404 und andere Fehler
+    als urllib-Fehler."""
+    anfrage = urllib.request.Request(url, headers={'User-Agent': USER_AGENT})
+    with urllib.request.urlopen(anfrage, timeout=60) as a:
+        return a.read()
+
+
+def behalten(land, basis, heute, laden=veroeffentlicht_laden):
+    """Die veröffentlichte Datei v1 des Lands (Byte, Daten), wenn ihr Stand
+    höchstens BEHALTEN_HOECHSTENS_TAGE vor `heute` liegt; sonst NichtBehalten."""
+    url = basis.rstrip('/') + '/' + land + '.json'
+    try:
+        roh = laden(url)
+        daten = json.loads(roh.decode('utf-8'))
+    except (OSError, ValueError, http.client.HTTPException) as fehler:
+        raise NichtBehalten('veröffentlichte Datei %s nicht zu holen oder nicht lesbar: %s' % (url, fehler))
+    stand = daten.get('stand') if isinstance(daten, dict) else None
+    if not (isinstance(stand, str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}', stand)):
+        raise NichtBehalten('veröffentlichte Datei %s ohne Stand' % url)
+    alter = (heute - datetime.date.fromisoformat(stand)).days
+    if alter > BEHALTEN_HOECHSTENS_TAGE:
+        raise NichtBehalten('veröffentlichte Datei hat Stand %s, %d Tage alt (höchstens %d)'
+                            % (stand, alter, BEHALTEN_HOECHSTENS_TAGE))
+    return roh, daten
 
 
 def umwandeln(roh, land=''):
@@ -94,20 +155,51 @@ def maerkte_zeilen(land, z):
     return zeilen
 
 
-def main():
+def main(heute=None):
     ziel = sys.argv[1] if len(sys.argv) > 1 else 'ausgabe'
     laender = sys.argv[2:] or list(LAENDER)
+    heute = heute or datetime.datetime.now(datetime.timezone.utc).date()
+    basis = os.environ.get('ORTE_VEROEFFENTLICHT') or VEROEFFENTLICHT
     os.makedirs(ziel, exist_ok=True)
+    gescheitert = []
     for land in laender:
         anfang = time.time()
-        roh = holen(land)
-        daten, zusammengefuehrt = umwandeln(roh, land)
+        try:
+            roh = holen(land)
+            daten, zusammengefuehrt = umwandeln(roh, land)
+        except (Exception, SystemExit) as fehler:
+            # Runde 59: Ein Land hält die anderen nicht mehr auf.
+            genutzt.pop(land, None)
+            if not isinstance(fehler, SystemExit):
+                traceback.print_exc()
+            print('%s: kein Auszug (%s)' % (land, fehler), file=sys.stderr)
+            try:
+                inhalt, alt = behalten(land, basis, heute)
+            except NichtBehalten as nein:
+                print('::error::%s: kein Auszug, und die veröffentlichte Datei bleibt nicht: %s' % (land, nein))
+                gescheitert.append(land)
+                continue
+            with open(os.path.join(ziel, land + '.json'), 'wb') as f:
+                f.write(inhalt)
+            genutzt[land] = 'behalten'
+            print('::warning::%s: kein Auszug; die veröffentlichte Datei bleibt (Stand %s, %d Tage alt, '
+                  'höchstens %d; %d Einträge)'
+                  % (land, alt['stand'], (heute - datetime.date.fromisoformat(alt['stand'])).days,
+                     BEHALTEN_HOECHSTENS_TAGE, len(alt.get('eintraege') or [])))
+            continue
         with open(os.path.join(ziel, land + '.json'), 'w', encoding='utf-8') as f:
             json.dump(daten, f, ensure_ascii=False, separators=(',', ':'))
+        if genutzt.get(land) != 'geofabrik':
+            print('::warning::%s: Auszug von der Quelle %s, nicht von Geofabrik' % (land, genutzt.get(land, '?')))
         print('%s: %d Einträge, Stand %s, Quelle %s, %.0f s'
               % (land, len(daten['eintraege']), daten['stand'], genutzt.get(land, '?'), time.time() - anfang))
         print('\n'.join(zusammenfassung(land, daten, zusammengefuehrt)))
         print('\n'.join(maerkte_zeilen(land, maerkte_zaehlen(roh, daten))))
+    print('Quellen: %s' % ', '.join('%s %s' % (land, 'GESCHEITERT' if land in gescheitert else genutzt.get(land, '?'))
+                                    for land in laender))
+    if gescheitert:
+        raise SystemExit('Gescheitert: %s; nichts wird veröffentlicht, online bleibt der alte Stand'
+                         % ', '.join(gescheitert))
     # Woher jedes Land kam, für stand.json (tools/stand.py); nicht in den
     # Ordner mit den veröffentlichten Dateien.
     if os.environ.get('ORTE_QUELLEN_DATEI'):

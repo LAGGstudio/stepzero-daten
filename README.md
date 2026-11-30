@@ -203,7 +203,9 @@ dem 12.11.2026 eine krumme Minute; die GitHub-Doku: „High load times include t
 start of every hour. If the load is sufficiently high enough, some queued jobs
 may be dropped.“), alle Jobs fest auf `ubuntu-24.04` (seit dem 14.11.2026; GitHub
 meldete in den Läufen, dass `ubuntu-latest` auf Ubuntu 26 umgestellt wird), und per Hand: Tests, je Land der tägliche Geofabrik-Auszug
-(`tools/hole_orte.py` mit `tools/geofabrik.py`, siehe unten), Zusammenführen der
+(`tools/hole_orte.py` mit `tools/geofabrik.py`, siehe unten; seit Runde 59 für DE
+sonst der Spiegel der GWDG, und ohne Auszug bleibt die veröffentlichte Datei
+höchstens 13 Tage nach ihrem Stand), Zusammenführen der
 Doppelten, Prüfung gegen die veröffentlichte Fassung (`tools/pruefe_orte.py`:
 Schema, Koordinaten im Land, höchstens 8 MB, Lizenz mit OpenStreetMap und der
 URI der ODbL, je Land mindestens 1000 Einträge, Stand höchstens 30 Tage alt;
@@ -227,9 +229,17 @@ Pipeline immer.
   Handstart mit `fehlerprobe` (`gh workflow run orte.yml -R
   LAGGstudio/stepzero-daten -f fehlerprobe=true`) scheitert absichtlich vor
   jedem Abruf und jeder Veröffentlichung und zeigt, dass das Issue entsteht.
+- **Lauf mit Rückfall** (seit Runde 59): Kam ein Land vom Spiegel der GWDG oder
+  blieb seine veröffentlichte Datei (siehe „Wiederholung, Sperre und Rückfall“),
+  ist der Lauf grün, aber nicht still: `hole_orte.py` schreibt je Land eine
+  Warnung (`::warning::`) an den Lauf, und der Job `rueckfall` (nur
+  `issues: write`, nach der Veröffentlichung) kommentiert das offene Issue mit
+  dem Label `lauf-gescheitert` oder legt eins an („Orte: Lauf mit Rückfall“),
+  mit Quelle und Stand je Land.
 - **stand.json:** Jeder erfolgreiche Lauf committet nach der Veröffentlichung
   `stand.json` auf `main` (Job `stand`, nur `contents: write`): Laufdatum,
-  Quelle, Datenstand und Zahl der Einträge je Land, Commit als
+  Quelle (seit Runde 59 je Land: `geofabrik`, `gwdg` oder `behalten`; bis
+  Runde 58 ein Text), Datenstand und Zahl der Einträge je Land, Commit als
   `github-actions[bot]`; ohne Änderung kein Commit. Vorher erzeugte ein Lauf
   keinen Commit.
 - **60-Tage-Regel:** „In a public repository, scheduled workflows are
@@ -263,7 +273,7 @@ Geofabrik (`download.geofabrik.de/europe/germany`, `austria`, `switzerland`,
 12.11.2026 `osmium==4.3.*`, die Version des letzten grünen Laufs 42780352071
 war 4.3.2). Seit dem 12.11.2026 muss der Download so lang sein wie
 Content-Length und zur `.md5` passen, sonst gilt der Versuch als gescheitert
-(auch bei 503; Versuche und Pausen unter „Wiederholung (ohne Rückfall)“).
+(auch bei 503; Versuche und Pausen unter „Wiederholung, Sperre und Rückfall“).
 Geofabrik leitet `-latest.osm.pbf` per 307 weiter, AT und CH auf die Datei mit
 Datum (`switzerland-261111.osm.pbf`), DE auf den Spiegel der GWDG; am
 12.11.2026 gab `germany-latest.osm.pbf.md5` bei Geofabrik 404, die Spiegel und
@@ -280,7 +290,7 @@ Zeitstempel des Auszugs. Das OSM-Wiki empfiehlt Auszüge plus osmium
 ausdrücklich, wenn man viele Daten braucht. Die Auszüge folgen den Grenzen mit
 einem kleinen Saum; die Prüfung fängt nur grobe Ausreißer.
 
-### Wiederholung (ohne Rückfall)
+### Wiederholung, Sperre und Rückfall
 
 Der zeitgesteuerte Lauf vom 16.11.2026 (43860656823, der erste auf
 `ubuntu-24.04`; der Runner stand bei AWS in us-east-1, alle grünen Läufe davor
@@ -290,26 +300,59 @@ jedes Mal sofort. Welche Adresse nicht erreichbar war, steht nicht im
 Protokoll: Python meldet von allen Adressen eines Hosts nur den Fehler der
 letzten. Seit dem 20.11.2026 deshalb:
 
-- **Auszug:** bis zu fünf Versuche mit wachsender Pause (60, 120, 240, 480 s),
-  zusammen höchstens 30 Minuten je Land (`PAUSEN`, `ZEITGRENZE` in
-  `tools/geofabrik.py`). Kam gar keine Verbindung zustande, schreibt
-  `netz_diagnose` nach dem letzten Versuch je Adresse des Hosts (IPv4, IPv6),
-  was der Verbindungsaufbau ergab.
-- **Kein Rückfall** (seit Runde 54, 21.11.2026): Bis dahin fragte ein Land,
-  dessen Auszug nicht kam, Overpass (`overpass.private.coffee`). Dieser
-  Server lieferte am 21.11.2026 Daten, die vier bis sechs Monate alt waren
-  (AT Stand 31.05.2026, CH 24.07.2026), auf GitHub lief der Rückfall nie;
-  auf Marcels Auftrag ist er ganz entfernt, auch der Handstart mit `ORTE_QUELLE=overpass`
-  und die Eingabe `quelle` des Workflows.
-- **Scheitert ein Auszug,** endet `hole_orte.py` mit Exit-Code 1: Die
-  Schritte danach (Prüfung, Artefakt) laufen nicht, der Job `veroeffentlichen`
-  wird übersprungen, online bleibt die alte Fassung, und `melden` legt das
-  Issue an. Halbes gibt es nicht: Dateien einzelner Länder, die schon da
-  waren, bleiben auf dem Runner. Der Dienstagslauf (unten) holt nach. Der Job
-  `bauen` hat eine Obergrenze von 240 Minuten.
-- **Woher ein Land kam,** steht im Protokoll („Quelle geofabrik“) und in
-  `stand.json` unter `quelle` (seit Runde 54 immer `geofabrik`; bis dahin je
-  Land auch `overpass (…)`).
+- **Auszug:** bis zu fünf Versuche je Quelle mit wachsender Pause (60, 120,
+  240, 480 s), zusammen höchstens 30 Minuten je Land und Quelle (`PAUSEN`,
+  `ZEITGRENZE` in `tools/geofabrik.py`). Kam gar keine Verbindung zustande,
+  schreibt `netz_diagnose` je Adresse des Hosts (IPv4, IPv6), was der
+  Verbindungsaufbau ergab (bis Runde 58 nach dem letzten Versuch, seit Runde 59
+  nach jedem).
+- **Sperre** (seit Runde 59, 30.11.2026, Marcels Entscheidung 1): Jeder Lauf auf
+  einem AWS-Runner seit dem 16.11.2026 (zuletzt 23.11. und 30.11., us-west-2)
+  bekam von allen vier IPv4-Adressen von `download.geofabrik.de`
+  (95.216.245.185, 95.217.45.61, 95.216.245.233, 95.217.63.98) „Connection
+  refused“, IPv6 war vom Runner aus nicht erreichbar; andere Cloud-Plattformen
+  melden dasselbe mit denselben Adressen, sehr wahrscheinlich sperrt Geofabrik
+  Cloud-Adressbereiche. Verweigern bei einem Versuch alle IPv4-Adressen einer
+  Quelle die Verbindung (`gesperrt`), gilt das als endgültig: kein weiterer
+  Versuch und keine Pause für diese Quelle. Andere Fehler (Zeitüberschreitung,
+  5xx, unvollständig, nur ein Teil der Adressen verweigert) bekommen weiter die
+  Pausen.
+- **Zweite Quelle für DE** (seit Runde 59, Entscheidung 2): nach Geofabrik der
+  Spiegel der GWDG,
+  `https://ftp.gwdg.de/pub/misc/openstreetmap/download.geofabrik.de/germany-latest.osm.pbf`
+  mit der `.md5` daneben (`SPIEGEL_DE`, `QUELLEN` in `tools/geofabrik.py`),
+  dieselbe Prüfung wie bei Geofabrik (Länge, `.md5`, Datenstand aus dem Kopf
+  der Datei). `robots.txt` von `ftp.gwdg.de` am 30.11.2026: „User-agent: * /
+  Disallow:“ (alles erlaubt). Am selben Tag per HEAD gesehen: 4 893 680 620
+  Byte, Last-Modified 30.11.2026 00:37 GMT, die `.md5` nennt
+  `germany-261129.osm.pbf`. AT und CH führt der Spiegel nicht (404).
+- **Behalten** (seit Runde 59, Entscheidung 3 und Marcels Antworten vom
+  30.11.2026): Scheitern alle Quellen eines Lands (auch DE), bleibt dessen
+  zuletzt veröffentlichte Datei v1, Byte für Byte von GitHub Pages
+  (`ORTE_VEROEFFENTLICHT`), solange ihr Stand höchstens 13 Tage alt ist
+  (`BEHALTEN_HOECHSTENS_TAGE` in `tools/hole_orte.py`). Die App kennt selbst
+  keine Grenze für veraltete Orte (`OrteStand.veraltet` regelt mit 7 Tagen nur,
+  wann sie neu lädt, sie zeigt immer „Stand: …“); die 13 Tage liegen einen Tag
+  unter dem Wächter im Link-Check der App (14 Tage). v2 entsteht für so ein
+  Land wie gewohnt aus der behaltenen v1 plus foodsharing.
+- **Jedes Land für sich** (Entscheidung 4): Ein gescheitertes Land hält die
+  anderen nicht auf; erst wenn alle versucht sind, entscheidet sich der Lauf.
+  Ist für ein Land weder ein Auszug noch die veröffentlichte Datei zu haben
+  (älter als 13 Tage, nicht abrufbar), endet `hole_orte.py` mit Exit-Code 1:
+  Die Schritte danach laufen nicht, nichts wird veröffentlicht, online bleibt
+  die alte Fassung, `melden` legt das Issue an. Ein Auszug ohne Datenstand
+  zählt wie ein gescheiterter (bis Runde 58 brach er den ganzen Lauf ab).
+- **Kein Rückfall auf Overpass** (seit Runde 54, 21.11.2026): Bis dahin fragte
+  ein Land, dessen Auszug nicht kam, Overpass (`overpass.private.coffee`).
+  Dieser Server lieferte am 21.11.2026 Daten, die vier bis sechs Monate alt
+  waren (AT Stand 31.05.2026, CH 24.07.2026), auf GitHub lief der Rückfall nie;
+  auf Marcels Auftrag ist er ganz entfernt, auch der Handstart mit
+  `ORTE_QUELLE=overpass` und die Eingabe `quelle` des Workflows.
+- **Woher ein Land kam,** steht im Protokoll („Quelle geofabrik“, am Ende
+  „Quellen: de …, at …, ch …“) und in `stand.json` unter `quelle`, je Land
+  `geofabrik`, `gwdg` oder `behalten` (bis Runde 58 ein Text, seit Runde 54
+  immer `geofabrik`). Spiegel oder Behalten: Warnung und Issue-Kommentar
+  (Abschnitt „Wächter“).
 
 - **Zweiter Lauf dienstags** (seit Runde 52): 24 Stunden nach dem Montagslauf,
   03:23 UTC. Der Job `vorab` liest seit Runde 58b (25.11.2026) `lauf` aus
@@ -321,9 +364,10 @@ letzten. Seit dem 20.11.2026 deshalb:
   Stand älter als 7 Tage war: Am 24.11.2026 lief er darum nicht, obwohl der
   Montag gescheitert war (grün zuletzt am 20.11. mit Stand 19.11., 5 Tage).
 
-Ein zweiter Server für Auszüge wäre der nähere Rückfall gewesen;
-`download.openstreetmap.fr` schließt das selbst aus (`robots.txt`: „Disallow:
-/“, am 20.11.2026 gelesen), und der Spiegel der GWDG führt nur DE.
+Ein zweiter Server für AT und CH fehlt: `download.openstreetmap.fr` schließt
+sich selbst aus (`robots.txt`: „Disallow: /“, am 20.11.2026 gelesen), der
+Spiegel der GWDG führt nur DE. Ein Dienstagslauf holt nach einem Montag, der
+ein Land behalten hat, nicht nach (der Montag war grün).
 
 ### Sorgsam laden (Geofabrik, „Download responsibly!“)
 
