@@ -237,6 +237,15 @@ Pipeline immer.
   dem Label `lauf-gescheitert` oder legt eins an („Orte: Lauf mit Rückfall“),
   mit Quelle und Stand je Land. Bleibt ein Land `zu_alt`, übernimmt das
   `melden` (der Lauf ist dann rot, Runde 59b).
+- **Erreichbarkeit** (seit Runde 59b, Marcels Punkt 4): Vor dem Holen misst
+  `tools/erreichbarkeit.py` je Adresse von `download.geofabrik.de`,
+  `ftp.gwdg.de` und `planet.osm.ch` den Verbindungsaufbau auf Port 443 und
+  macht einen HEAD auf eine kleine Datei (Geofabrik: `/robots.txt`, weil die
+  robots.txt `.osm.pbf`, `state.txt` und `.md5` sperrt; GWDG: die `.md5` des
+  DE-Spiegels; planet.osm.ch: `replication/hour/state.txt`). Geladen wird
+  nichts. Das Ergebnis steht mit dem Anbieter des Runners (AWS, Azure, aus
+  `/sys/class/dmi/id`, falls erkennbar) in der Zusammenfassung des Laufs. Die
+  Messung lässt den Lauf nie scheitern: Das Skript endet immer mit Exit-Code 0.
 - **stand.json:** Jeder erfolgreiche Lauf committet nach der Veröffentlichung
   `stand.json` auf `main` (Job `stand`, nur `contents: write`): Laufdatum,
   Quelle (seit Runde 59 je Land: `geofabrik`, `gwdg`, `behalten`, seit 59b

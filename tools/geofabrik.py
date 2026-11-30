@@ -117,7 +117,8 @@ def netz_diagnose(url, aus=None, warten=10):
     meldet von allen Adressen nur den Fehler der letzten; am 16.11.2026 stand
     so nur „Network is unreachable“ im Protokoll, ohne Host und ohne Adresse.
     Gibt seit Runde 59 je Adresse (Familie 'IPv4'/'IPv6', Adresse, errno oder
-    None bei stehender Verbindung) zurück, für `gesperrt`."""
+    None bei stehender Verbindung; Zeitüberschreitung ETIMEDOUT, ein Fehler
+    ohne errno -1) zurück, für `gesperrt` und tools/erreichbarkeit.py."""
     aus = aus or sys.stderr
     teile = urllib.parse.urlsplit(url)
     host, port = teile.hostname, teile.port or (443 if teile.scheme == 'https' else 80)
@@ -135,7 +136,11 @@ def netz_diagnose(url, aus=None, warten=10):
             s.connect(adresse)
             ergebnis = 'Verbindung steht'
         except OSError as fehler:
-            ergebnis, nummer = str(fehler), fehler.errno
+            # Eine Zeitüberschreitung trägt keine errno; bis Runde 59b sah sie darum aus wie
+            # eine stehende Verbindung (None). Für `gesperrt` war das gleich, für die Messung nicht.
+            nummer = fehler.errno if fehler.errno is not None else (
+                errno.ETIMEDOUT if isinstance(fehler, TimeoutError) else -1)
+            ergebnis = str(fehler) or type(fehler).__name__
         finally:
             s.close()
         art = 'IPv6' if familie == socket.AF_INET6 else 'IPv4'

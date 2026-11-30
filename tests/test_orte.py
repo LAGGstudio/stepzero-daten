@@ -1521,6 +1521,140 @@ class LandFuerLand(unittest.TestCase):
                          'je Land einmal die veröffentlichte v1 (Runde 59b, nie rückwärts), keine v2')
 
 
+class _Kopf(http.server.BaseHTTPRequestHandler):
+    """Antwortet auf HEAD mit 200 und zählt GET (die Messung darf nichts laden)."""
+    heads, gets = [], []
+
+    def do_HEAD(self):
+        type(self).heads.append((self.path, self.headers.get('User-Agent')))
+        self.send_response(200)
+        self.send_header('Content-Length', '123456789')
+        self.end_headers()
+
+    def do_GET(self):
+        type(self).gets.append(self.path)
+        self.send_response(500)
+        self.end_headers()
+
+    def log_message(self, *a):
+        pass
+
+
+class Erreichbarkeit(unittest.TestCase):
+    """Runde 59b, Marcels Punkt 4: Messung vor dem Holen, nie ein Grund für einen roten Lauf."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = http.server.HTTPServer(('127.0.0.1', 0), _Kopf)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.offen = 'http://127.0.0.1:%d/robots.txt' % cls.server.server_port
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        import erreichbarkeit
+        self.e = erreichbarkeit
+        _Kopf.heads, _Kopf.gets = [], []
+        self.dmi = tempfile.mkdtemp()
+        self.stdout = sys.stdout
+        sys.stdout = io.StringIO()
+
+    def tearDown(self):
+        sys.stdout = self.stdout
+
+    def dmi_schreiben(self, **werte):
+        for name, wert in werte.items():
+            with open(os.path.join(self.dmi, name), 'w', encoding='utf-8') as d:
+                d.write(wert + '\n')
+
+    def test_ziele_und_robots(self):
+        self.assertEqual([h for h, _ in self.e.ZIELE], ['download.geofabrik.de', 'ftp.gwdg.de', 'planet.osm.ch'])
+        geofabrik = dict(self.e.ZIELE)['download.geofabrik.de']
+        self.assertEqual(geofabrik, 'https://download.geofabrik.de/robots.txt',
+                         'Geofabriks robots.txt sperrt .osm.pbf, state.txt, .md5 für alle')
+        for _, url in self.e.ZIELE:
+            self.assertFalse(url.endswith('.osm.pbf'), url)
+
+    def test_anbieter_aus_dmi(self):
+        self.assertEqual(self.e.anbieter(self.dmi), ('unbekannt', 'keine DMI-Angaben'))
+        self.dmi_schreiben(sys_vendor='Amazon EC2', bios_vendor='Amazon EC2', product_name='m7i.xlarge')
+        self.assertEqual(self.e.anbieter(self.dmi),
+                         ('AWS', 'sys_vendor=Amazon EC2, bios_vendor=Amazon EC2, product_name=m7i.xlarge'))
+        self.dmi_schreiben(sys_vendor='Microsoft Corporation', bios_vendor='Microsoft Corporation',
+                           product_name='Virtual Machine')
+        self.assertEqual(self.e.anbieter(self.dmi)[0], 'Azure')
+        self.assertEqual(self.e.anbieter(os.path.join(self.dmi, 'fehlt'))[0], 'unbekannt')
+
+    def test_messung_offen_verweigert_nichts_geladen(self):
+        zu = 'http://127.0.0.1:%d/state.txt' % freier_port()
+        self.dmi_schreiben(sys_vendor='Amazon EC2')
+        text = self.e.messen((('offen.test', self.offen), ('zu.test', zu)), dmi=self.dmi)
+        self.assertIn('Runner: **AWS** (sys_vendor=Amazon EC2)', text)
+        self.assertRegex(text, r'\| offen\.test \| 1 von 1 verbunden \| keine Adresse \| 200 in \d+ ms \|')
+        self.assertIn('| zu.test | 0 von 1 verbunden (1× ECONNREFUSED) | keine Adresse | Fehler: ', text)
+        self.assertEqual(_Kopf.heads, [('/robots.txt', orte.USER_AGENT)])
+        self.assertEqual(_Kopf.gets, [], 'nichts geladen')
+
+    def test_zeitueberschreitung_ist_keine_stehende_verbindung(self):
+        import geofabrik
+
+        class Langsam:
+            def __init__(self, *a):
+                pass
+
+            def settimeout(self, t):
+                pass
+
+            def connect(self, adresse):
+                raise TimeoutError('timed out')
+
+            def close(self):
+                pass
+        alt = geofabrik.socket.socket
+        geofabrik.socket.socket = Langsam
+        try:
+            ergebnisse = geofabrik.netz_diagnose(self.offen, aus=io.StringIO())
+        finally:
+            geofabrik.socket.socket = alt
+        self.assertEqual(ergebnisse, [('IPv4', '127.0.0.1', errno.ETIMEDOUT)])
+        self.assertEqual(self.e._zusammenfassen(ergebnisse, 'IPv4'), '0 von 1 verbunden (1× ETIMEDOUT)')
+        self.assertFalse(geofabrik.gesperrt(ergebnisse))
+
+    def test_schreibt_die_zusammenfassung_und_endet_immer_mit_0(self):
+        ziel = os.path.join(tempfile.mkdtemp(), 'summary.md')
+        with self.assertRaises(SystemExit) as ctx:
+            self.e.main((('offen.test', self.offen),), dmi=self.dmi, ausgabe=ziel)
+        self.assertEqual(ctx.exception.code, 0)
+        with open(ziel, encoding='utf-8') as d:
+            self.assertIn('### Erreichbarkeit der Quellen (vor dem Holen)', d.read())
+        # Scheitert die Messung, die Zusammenfassung oder etwas Unerwartetes: trotzdem Exit 0.
+        alt = self.e.messen
+        for fehler in (RuntimeError('kaputt'), SystemExit(3), KeyError('x')):
+            def messen(*a, **k):
+                raise fehler
+            self.e.messen = messen
+            try:
+                with self.assertRaises(SystemExit) as ctx:
+                    self.e.main((), dmi=self.dmi, ausgabe=self.dmi)  # ausgabe ist ein Ordner
+            finally:
+                self.e.messen = alt
+            self.assertEqual(ctx.exception.code, 0, fehler)
+        self.assertIn('Messung gescheitert: kaputt (der Lauf geht weiter)', sys.stdout.getvalue())
+        self.assertIn('Erreichbarkeit: Messung abgebrochen: SystemExit(3)', sys.stdout.getvalue())
+
+    def test_im_workflow_vor_dem_holen_ohne_sonderrechte(self):
+        with open(os.path.join(os.path.dirname(__file__), '..', '.github', 'workflows', 'orte.yml'),
+                  encoding='utf-8') as d:
+            text = d.read()
+        bauen = text.split('\n  bauen:\n', 1)[1]
+        self.assertIn('        run: python3 tools/erreichbarkeit.py\n', bauen)
+        self.assertLess(bauen.index('tools/erreichbarkeit.py'), bauen.index('tools/hole_orte.py'))
+        self.assertLess(bauen.index("pip install 'osmium"), bauen.index('tools/erreichbarkeit.py'))
+
+
 class Kennung(unittest.TestCase):
     """Runde 54: Jeder Abruf nennt Projekt, Repo-Adresse und Kontakt."""
 

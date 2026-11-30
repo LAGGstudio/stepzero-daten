@@ -87,6 +87,11 @@ jobs:
       - name: pyosmium für den Geofabrik-Auszug
         # Die Version des letzten grünen Laufs (42780352071: osmium-4.3.2).
         run: python3 -m pip install 'osmium==4.3.*'
+      # Runde 59b (Marcels Punkt 4): Erreichbarkeit von Geofabrik, GWDG und planet.osm.ch
+      # mit dem Anbieter des Runners in die Zusammenfassung; lädt nichts und scheitert nie
+      # (tools/erreichbarkeit.py endet immer mit Exit-Code 0).
+      - name: Erreichbarkeit der Quellen messen
+        run: python3 tools/erreichbarkeit.py
       # Runde 59: je Land für sich; DE von Geofabrik, sonst vom Spiegel der GWDG;
       # AT und CH nur von Geofabrik. Kommt ein Land von keiner Quelle, bleibt seine
       # veröffentlichte Datei, solange ihr Stand höchstens 13 Tage alt ist, sonst rot.

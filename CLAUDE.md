@@ -36,7 +36,8 @@ Ablauf, Arten, Etiketten und Prüfungen stehen im README.
   (dienstags, donnerstags) holt nach einem Behalten nur die behaltenen Länder,
   die anderen bleiben Byte für Byte (`ORTE_NUR`). Nie rückwärts: Eine Quelle
   mit älterem Datenstand als die veröffentlichte Datei gilt als gescheitert.
-  Jedes Land für sich; Spiegel oder Behalten heißt grün mit
+  Vor dem Holen misst `tools/erreichbarkeit.py` Geofabrik, GWDG und
+  planet.osm.ch (nur Verbindung und HEAD, scheitert nie). Jedes Land für sich; Spiegel oder Behalten heißt grün mit
   Warnung und Kommentar im Issue `lauf-gescheitert`, `stand.json` nennt die
   Quelle je Land. Kein Rückfall auf Overpass (seit Runde 54, der Server lieferte
   Monate alte Daten). README, „Wiederholung, Sperre und Rückfall“. Vor einem
