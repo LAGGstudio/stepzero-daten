@@ -1,17 +1,17 @@
 {
-  "lauf": "2026-11-30",
+  "lauf": "2026-12-07",
   "quelle": {
-    "de": "geofabrik",
-    "at": "geofabrik",
-    "ch": "geofabrik"
+    "de": "gwdg",
+    "at": "behalten",
+    "ch": "behalten"
   },
   "stand": {
-    "de": "2026-11-29",
+    "de": "2026-12-06",
     "at": "2026-11-29",
     "ch": "2026-11-29"
   },
   "eintraege": {
-    "de": 19106,
+    "de": 19129,
     "at": 9515,
     "ch": 16340
   }
